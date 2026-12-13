@@ -1,4 +1,4 @@
-{% load static %}<!doctype html>
+{% load static intake_ui %}<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
@@ -46,7 +46,11 @@
     <div class="main">
       <header class="topbar">
         <h1 class="topbar__title">{% block page_title %}{% endblock %}</h1>
-        <div class="topbar__actions">{% block actions %}{% endblock %}</div>
+        <div class="topbar__actions">
+          {% portal_home_url as back_to_portal %}
+          {% if back_to_portal %}<a class="btn" id="back-to-portal" href="{{ back_to_portal }}">Back to portal</a>{% endif %}
+          {% block actions %}{% endblock %}
+        </div>
       </header>
       <main id="main" class="content {% block main_class %}{% endblock %}" tabindex="-1">
         {# Error and info messages from htmx requests land here. #}

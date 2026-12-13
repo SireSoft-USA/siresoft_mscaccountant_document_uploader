@@ -20,6 +20,15 @@ STATUS_TONES = {
 }
 
 
+@register.simple_tag
+def portal_home_url() -> str:
+    """The "Back to portal" address (``PORTAL_HOME_URL``), or "" when unset or not http(s)."""
+    from document_intake.conf import intake_settings
+
+    url = str(intake_settings.PORTAL_HOME_URL or "").strip()
+    return url if url.lower().startswith(("https://", "http://")) else ""
+
+
 @register.filter
 def tone(status: str) -> str:
     """Badge colour for a document status: ``{{ doc.status|tone }}``."""

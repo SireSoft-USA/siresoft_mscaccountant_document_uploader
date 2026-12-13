@@ -246,6 +246,7 @@ for _key, _var in (
 for _key, _var in (
     ("PORTAL_API_URL", "INTAKE_PORTAL_API_URL"),
     ("PORTAL_API_KEY", "INTAKE_PORTAL_API_KEY"),
+    ("PORTAL_HOME_URL", "INTAKE_PORTAL_HOME_URL"),
 ):
     if env.str(_var, default=""):
         DOCUMENT_INTAKE[_key] = env.str(_var)

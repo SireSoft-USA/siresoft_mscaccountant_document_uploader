@@ -171,6 +171,7 @@ They check it and click **Send to portal**; the Excel goes back to the portal. S
 ```
 INTAKE_PORTAL_API_URL=https://mscportal.siresoft.xyz/scan-api/v1/
 INTAKE_PORTAL_API_KEY=<the key the portal sent privately>
+INTAKE_PORTAL_HOME_URL=https://mscportal.siresoft.xyz/   # optional: "Back to portal" button
 ```
 
 Every call to the portal carries `Authorization: Bearer <key>`. The key, the Scan code

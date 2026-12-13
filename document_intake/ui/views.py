@@ -658,6 +658,7 @@ def document_review(request: HttpRequest, pk: Any) -> HttpResponse:
             and document.status not in IN_PROGRESS,
             portal_enabled=export.portal_enabled(),
             portal_send=_portal_send_context(request, document),
+            can_reopen=can_review and document.status in lifecycle.REOPENABLE,
             can_delete=lifecycle.can_delete(document.status),
             can_purge=can_review and lifecycle.can_delete(document.status),
             split_parts=list(
@@ -820,6 +821,13 @@ def clarify(request: HttpRequest, pk: Any) -> HttpResponse:
 @require_POST
 def resume_review(request: HttpRequest, pk: Any) -> HttpResponse:
     return _action(request, pk, lambda doc: lifecycle.resume_review(doc, request.user))
+
+
+@intake_view
+@require_POST
+def reopen(request: HttpRequest, pk: Any) -> HttpResponse:
+    """ "Edit again": an approved or exported document goes back to review."""
+    return _action(request, pk, lambda doc: lifecycle.reopen(doc, request.user))
 
 
 @intake_view

@@ -171,6 +171,39 @@ def resume_review(document: Document, actor: Any) -> Document:
     return transition(document, S.NEEDS_REVIEW, actor=actor)
 
 
+# A person may open an approved or exported document again to correct it.
+REOPENABLE = frozenset({S.APPROVED, S.EXPORTED})
+
+
+def reopen(document: Document, actor: Any) -> Document:
+    """Back to review from approved or exported ("Edit again"), recorded in the audit log.
+
+    Not a general transition (``ALLOWED``): only this action, by a reviewer, takes a
+    document out of approved or exported. It must be approved again afterwards.
+    """
+    with transaction.atomic():
+        locked: Document = Document.objects.select_for_update().get(pk=document.pk)
+        if locked.status not in REOPENABLE:
+            raise InvalidTransition(
+                f"Only an approved or exported document can be opened again, not "
+                f"{locked.get_status_display().lower()}."
+            )
+        previous = locked.status
+        locked.status = S.NEEDS_REVIEW
+        locked.save(update_fields=["status", "updated_at"])
+        audit.record(
+            AuditAction.STATUS_CHANGE,
+            locked,
+            actor,
+            **{"from": previous, "to": S.NEEDS_REVIEW, "reopened": True},
+        )
+    logger.info(
+        "status changed",
+        extra={"document_id": str(locked.id), "from": previous, "to": S.NEEDS_REVIEW},
+    )
+    return locked
+
+
 def mark_duplicate(document: Document, actor: Any, *, of: Document | None = None) -> Document:
     updated = transition(
         document, S.DUPLICATE, actor=actor, duplicate_of=str(of.id) if of else None
