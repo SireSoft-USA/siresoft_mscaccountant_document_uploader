@@ -393,7 +393,7 @@ def test_client_sees_review_page_without_controls(ui_client, user) -> None:
     # ...but nothing can be changed. Deleting their own upload is the only action.
     assert html.count("hx-post=") == 1
     assert url("delete-document", doc) in html
-    for name in ("Approve", "Reject", "Export CSV", "Add row", "Acknowledge"):
+    for name in ("Approve", "Reject", "Export CSV", "Add row", "Add transaction", "Acknowledge"):
         assert f">{name}<" not in html
 
 

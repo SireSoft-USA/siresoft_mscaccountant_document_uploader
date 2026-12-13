@@ -297,6 +297,8 @@ DEFAULTS: dict[str, Any] = {
     # PORTAL_API_KEY goes in "Authorization: Bearer <key>"; it is never logged or shown.
     "PORTAL_API_URL": "",
     "PORTAL_API_KEY": "",
+    # "Back to portal" in the top bar of every page opens this address. Empty: no button.
+    "PORTAL_HOME_URL": "",
     "PORTAL_API_TIMEOUT_SECONDS": 30,
     # Waits between tries of a document download that failed (no answer, 429, 5xx, or a
     # file whose size or SHA-256 does not match); then the download is shown as failed.

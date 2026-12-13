@@ -83,6 +83,12 @@
           hx-post="{% url 'document_intake:reject' document.pk %}"
           hx-prompt="Reason for rejecting (required):">Reject</button>
   {% endif %}
+  {% if can_reopen %}
+  <button class="btn" type="button" id="reopen"
+          hx-post="{% url 'document_intake:reopen' document.pk %}"
+          hx-confirm="Edit “{{ document.original_filename }}” again? It goes back to Needs review and must be approved again.{% if document.status == 'exported' %} It was already exported: export it again after the changes.{% endif %}"
+          data-confirm-action="Edit again">Edit again</button>
+  {% endif %}
   {% if editable %}
   <button class="btn btn--primary" type="button"
           hx-post="{% url 'document_intake:approve' document.pk %}"
@@ -160,7 +166,7 @@
     {# A client (or anyone without review rights) only looks; the firm's team decides. #}
     <div class="notice notice--info">This document is {{ document.get_status_display|lower }}. Your accounting firm reviews and approves it.</div>
   {% elif not editable %}
-    <div class="notice notice--info">This document is {{ document.get_status_display|lower }}. Editing is closed.</div>
+    <div class="notice notice--info">This document is {{ document.get_status_display|lower }}. Editing is closed.{% if can_reopen %} Choose Edit again to correct it.{% endif %}</div>
   {% endif %}
 </div>
 

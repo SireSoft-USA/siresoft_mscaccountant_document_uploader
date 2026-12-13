@@ -55,6 +55,7 @@ urlpatterns = [
     path(doc + "reject/", views.reject, name="reject"),
     path(doc + "clarify/", views.clarify, name="clarify"),
     path(doc + "resume-review/", views.resume_review, name="resume-review"),
+    path(doc + "reopen/", views.reopen, name="reopen"),
     path(doc + "mark-duplicate/", views.mark_duplicate, name="mark-duplicate"),
     path(doc + "reprocess/", views.reprocess, name="reprocess"),
     path(doc + "delete/", views.delete_document, name="delete-document"),

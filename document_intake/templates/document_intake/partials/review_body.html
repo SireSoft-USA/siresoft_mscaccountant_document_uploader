@@ -47,7 +47,8 @@
     <div class="panel__header">
       <h2 class="panel__title" id="lines-title">{% if statement %}Transactions{% else %}Line items{% endif %}</h2>
       {% if editable %}
-      <button class="btn btn--sm" type="button" id="add-row" hx-post="{% url 'document_intake:add-line' document.pk %}">Add row</button>
+      {% if document.effective_doc_type == "bank_statement" %}<span class="field__hint">A changed amount recalculates the balances below it</span>{% endif %}
+      <button class="btn btn--sm" type="button" id="add-row" hx-post="{% url 'document_intake:add-line' document.pk %}">Add transaction</button>
       {% endif %}
     </div>
     <div class="table-wrap">
