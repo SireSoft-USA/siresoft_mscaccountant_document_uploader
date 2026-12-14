@@ -156,6 +156,15 @@ def text_user_prompt(task: str, document_text: str) -> str:
     return f"{task}\n\nDocument text (extracted from the PDF):\n<<<\n{document_text}\n>>>"
 
 
+def ocr_user_prompt(task: str, document_text: str) -> str:
+    """A scan sent as its OCR text (SCAN_INPUT "ocr_text") instead of page images."""
+    return (
+        f"{task}\n\nDocument text (read by OCR from scanned pages; a character can be misread "
+        "and table columns may not line up, so take each amount from its own line):"
+        f"\n<<<\n{document_text}\n>>>"
+    )
+
+
 def image_user_prompt(task: str, page_count: int) -> str:
     pages = "the attached page image" if page_count == 1 else f"the {page_count} page images"
     return f"{task}\n\nThe document is {pages}, in page order."

@@ -54,6 +54,7 @@ takes disk space.
 | `INTAKE_OCR_ENGINE` | `tesseract` | `paddle` to read scans with PaddleOCR |
 | `INTAKE_PADDLE_OCR_CPU_THREADS` | 8 | CPU threads per Celery process |
 | `INTAKE_PADDLE_OCR_DEVICE` | `cpu` | `gpu` or `gpu:1`: read on the GPU (see above) |
+| `INTAKE_SCAN_INPUT` | `image` | `ocr_text`: the model gets the OCR text of a scan, not its page images (below) |
 | `INTAKE_PADDLE_OCR_LANG` | `en` | recognition language |
 | `INTAKE_PADDLE_OCR_MKLDNN` | false | oneDNN speed-up for Intel CPUs (see below) |
 | `INTAKE_OCR_DPI` | 300 | resolution scans are rendered at for OCR (Tesseract and PaddleOCR) |
@@ -136,3 +137,20 @@ The tests (`tests/unit/test_paddle_ocr.py`) use a fake engine that answers like
 `PaddleOCR.predict` (`rec_texts`, `rec_scores`, `rec_boxes`). Whether PaddleOCR reads a
 given bank's scans better than Tesseract can only be seen on the server: compare the
 review page of the same scan with `INTAKE_OCR_ENGINE` set to `tesseract` and to `paddle`.
+
+## Sending the OCR text instead of page images
+
+By default the model reads a scan from its page images. With `INTAKE_SCAN_INPUT=ocr_text` it
+gets the OCR text of each page instead: invoices and receipts as one text, bank and card
+statements page by page, and auto-detect too.
+
+- Faster: a text request needs no image processing, and `OLLAMA_VISION_NUM_GPU=0` only keeps
+  image requests on the CPU, so text requests run on the GPU.
+- Less sure: the model cannot see the page, so an OCR misreading (8 read as 3, a column out of
+  line) reaches the result. The usual checks (totals, balances, OCR amounts) still run.
+- A page whose OCR text is shorter than `MIN_TEXT_CHARS_PER_PAGE` (40), or a scan OCR did not
+  read, is still sent as an image. Digital PDFs are not affected.
+- The worker logs `scan sent as OCR text` with the page count (never the text).
+
+Compare a few real scans with both settings before keeping `ocr_text`. After changing it,
+`sudo systemctl restart msc-intake`, then Reprocess.

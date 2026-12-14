@@ -11,7 +11,7 @@ import io
 import logging
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -105,6 +105,25 @@ class PreparedInput:
         ocr = sources.joined_pages(pages) if pages else ""
         return replace(self, images=self.images[:count], ocr_text=ocr)
 
+    def ocr_pages(self, numbers: Sequence[int]) -> list[str] | None:
+        """The OCR text of these scanned pages (numbered from 1), to send the model in place
+        of their images when SCAN_INPUT is "ocr_text". None means send the images: the
+        setting is off, this is not a scan, OCR did not read the page, a page's OCR text is
+        too short to trust, or the text is longer than the model context allows."""
+        if not self.vision or str(intake_settings.SCAN_INPUT).strip().lower() != "ocr_text":
+            return None
+        pages = processor.split_pages(self.ocr_text)
+        if not numbers or any(n < 1 or n > len(pages) for n in numbers):
+            return None
+        chosen = [pages[n - 1] for n in numbers]
+        minimum = int(intake_settings.MIN_TEXT_CHARS_PER_PAGE)
+        if any(len(page.strip()) < minimum for page in chosen):
+            return None
+        if sum(len(page) for page in chosen) > int(intake_settings.MAX_TEXT_CHARS):
+            return None
+        logger.info("scan sent as OCR text", extra={"pages": len(chosen)})
+        return chosen
+
     @property
     def checking_text(self) -> str:
         """The text the model's answer is checked against: the PDF's own text, or OCR."""
@@ -147,6 +166,11 @@ def _vision(page_count: int, images: list[bytes], pdf: bytes = b"") -> PreparedI
 def _request(prepared: PreparedInput, task: str, schema: dict[str, Any]) -> ModelRequest:
     system = prompts.system_prompt(str(intake_settings.DEFAULT_CURRENCY))
     if prepared.vision:
+        ocr = prepared.ocr_pages(range(1, len(prepared.images) + 1))
+        if ocr is not None:
+            return ModelRequest(
+                system, prompts.ocr_user_prompt(task, sources.joined_pages(ocr)), schema
+            )
         user = prompts.image_user_prompt(task, len(prepared.images))
         return ModelRequest(system, user, schema, images=prepared.images, vision=True)
     return ModelRequest(system, prompts.text_user_prompt(task, prepared.text), schema)

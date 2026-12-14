@@ -96,7 +96,11 @@ def _extract(
                 continue
             card = layout.first_card[number] if layout is not None else ""
             user = prompts.card_page_prompt(task, number, count, card)
-            request = ModelRequest(system, user, schema, images=(image,), vision=True)
+            ocr = prepared.ocr_pages([number])
+            if ocr is not None:
+                request = ModelRequest(system, prompts.ocr_user_prompt(user, ocr[0]), schema)
+            else:
+                request = ModelRequest(system, user, schema, images=(image,), vision=True)
             requests.append((number, request))
     else:
         layout = processor.read_layout(pages)
@@ -244,7 +248,10 @@ def _settle_balances(
     new = _options(data["closing_balance"], model.get("new_balance"))
     pair = processor.choose_balances(previous, new, credits, debits)
     if pair is None:
-        if prepared.vision:
+        ocr = prepared.ocr_pages([1])
+        if ocr is not None:
+            request = ModelRequest(system, prompts.summary_prompt(ocr[0]), schema)
+        elif prepared.vision:
             request = ModelRequest(
                 system,
                 prompts.summary_prompt("(see the attached page image)"),

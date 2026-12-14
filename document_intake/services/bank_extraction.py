@@ -105,6 +105,12 @@ class _Pages:
         system = _system()
         if self.prepared.vision:
             count = len(self.prepared.images)
+            ocr = self.prepared.ocr_pages([number])
+            if ocr is not None:
+                task = prompts.bank_page_prompt(number, count)
+                return ModelRequest(
+                    system, prompts.ocr_user_prompt(task, ocr[0]), schemas.BANK_PAGE_SCHEMA
+                )
             user = prompts.image_user_prompt(prompts.bank_page_prompt(number, count), 1)
             image = self.prepared.images[number - 1]
             return ModelRequest(
