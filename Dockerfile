@@ -22,6 +22,12 @@ ARG INSTALL_DEV=false
 # PaddleOCR (INTAKE_OCR_ENGINE=paddle): about 1.2 GB more, plus its model files. Off by
 # default; the image is then exactly as before.
 ARG INSTALL_PADDLE=false
+# PaddleOCR on an NVIDIA GPU (INTAKE_PADDLE_OCR_DEVICE=gpu): Paddle's GPU build instead of
+# the CPU one, from Paddle's own package index. About 3 GB more. The CUDA 11.8 build is the
+# default: it still runs on older cards (Maxwell, Pascal) that newer CUDA builds dropped.
+ARG PADDLE_GPU=false
+ARG PADDLE_GPU_PACKAGE=paddlepaddle-gpu==3.0.0
+ARG PADDLE_GPU_INDEX=https://www.paddlepaddle.org.cn/packages/stable/cu118/
 # Where PaddleOCR keeps its model files (downloaded below, once, while building).
 ENV PADDLE_PDX_CACHE_HOME=/opt/paddlex \
     PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True
@@ -32,7 +38,13 @@ RUN extras=""; \
         apt-get update && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 libgomp1 \
         && rm -rf /var/lib/apt/lists/*; \
     fi; \
-    if [ "$INSTALL_DEV" = "true" ]; then uv sync --frozen $extras; else uv sync --frozen --no-dev $extras; fi
+    if [ "$INSTALL_DEV" = "true" ]; then uv sync --frozen $extras; else uv sync --frozen --no-dev $extras; fi; \
+    if [ "$INSTALL_PADDLE" = "true" ] && [ "$PADDLE_GPU" = "true" ]; then \
+        uv pip uninstall --python /opt/venv paddlepaddle \
+        && uv pip install --python /opt/venv "$PADDLE_GPU_PACKAGE" \
+           --index-url "$PADDLE_GPU_INDEX" --extra-index-url https://pypi.org/simple \
+           --index-strategy unsafe-best-match; \
+    fi
 
 COPY . .
 

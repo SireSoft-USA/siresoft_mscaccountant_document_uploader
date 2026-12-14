@@ -6,12 +6,14 @@ PaddleOCR itself is not installed here: a fake engine answers like ``PaddleOCR.p
 
 from __future__ import annotations
 
+import io
 import stat
 import sys
 import types
 from typing import Any
 
 import pytest
+from PIL import Image
 
 from document_intake.extraction import bank_layout, ocr_layout, paddle_ocr, sources
 from document_intake.extraction import bank_processor as bank
@@ -183,3 +185,103 @@ def test_tesseract_stays_the_default(settings, monkeypatch) -> None:
     monkeypatch.setattr(paddle_ocr, "_load", never)
     monkeypatch.setattr(sources, "each_page", lambda fn, pngs: ["Page text" for _ in pngs])
     assert sources.ocr_pdf_text(scanned_pdf(1)) == "--- Page 1 ---\nPage text"
+
+
+# ------------------------------------------------------------------- CPU or GPU
+
+
+class FakePaddleOCR:
+    """Records how PaddleOCR was created; ``fail_on`` devices raise like a card Paddle
+    cannot use."""
+
+    made: list[dict[str, Any]] = []
+    fail_on: tuple[str, ...] = ()
+    fail_predict_on: tuple[str, ...] = ()
+
+    def __init__(self, **options: Any) -> None:
+        if options["device"] in self.fail_on:
+            raise RuntimeError("no kernel image is available for execution on the device")
+        self.device = options["device"]
+        FakePaddleOCR.made.append(options)
+
+    def predict(self, image: Any) -> list[dict[str, Any]]:
+        if self.device in self.fail_predict_on:
+            raise RuntimeError("cudaErrorNoKernelImageForDevice")
+        return FakePaddle(STATEMENT_LINES[:2]).predict(image)
+
+
+@pytest.fixture
+def fake_paddle(settings, monkeypatch):
+    """PaddleOCR and Paddle themselves, faked; returns a function that picks the device
+    and whether this Paddle build has GPU support."""
+    monkeypatch.setattr(paddle_ocr, "_engine", None)
+    monkeypatch.setattr(paddle_ocr, "_failed", False)
+    monkeypatch.setattr(paddle_ocr, "_device", "cpu")
+    monkeypatch.setitem(sys.modules, "numpy", types.SimpleNamespace(asarray=lambda image: image))
+    monkeypatch.setitem(sys.modules, "paddleocr", types.SimpleNamespace(PaddleOCR=FakePaddleOCR))
+    monkeypatch.setattr(FakePaddleOCR, "made", [])
+    monkeypatch.setattr(FakePaddleOCR, "fail_on", ())
+    monkeypatch.setattr(FakePaddleOCR, "fail_predict_on", ())
+
+    def use(device: str, cuda: bool = True) -> None:
+        settings.DOCUMENT_INTAKE = {
+            **settings.DOCUMENT_INTAKE,
+            "OCR_ENGINE": "paddle",
+            "PADDLE_OCR_DEVICE": device,
+        }
+        built = types.SimpleNamespace(is_compiled_with_cuda=lambda: cuda)
+        monkeypatch.setitem(sys.modules, "paddle", types.SimpleNamespace(device=built))
+
+    return use
+
+
+def test_the_cpu_is_the_default(fake_paddle) -> None:
+    fake_paddle("")
+    paddle_ocr._load()
+    (options,) = FakePaddleOCR.made
+    assert options["device"] == "cpu"
+    assert options["cpu_threads"] == 8
+
+
+@pytest.mark.parametrize("device", ["gpu", "gpu:1", "GPU:1 "])
+def test_paddle_runs_on_the_gpu_chosen(fake_paddle, device) -> None:
+    fake_paddle(device)
+    paddle_ocr._load()
+    (options,) = FakePaddleOCR.made
+    assert options["device"] == device.strip().lower()
+    assert "cpu_threads" not in options  # CPU-only options are not sent to a GPU
+    assert paddle_ocr._device == device.strip().lower()
+
+
+@pytest.mark.parametrize("device", ["cuda", "gpu:x", "metal"])
+def test_an_unknown_device_is_the_cpu(fake_paddle, device) -> None:
+    fake_paddle(device)
+    paddle_ocr._load()
+    assert FakePaddleOCR.made[0]["device"] == "cpu"
+
+
+def test_a_cpu_build_of_paddle_reads_on_the_cpu(fake_paddle, caplog) -> None:
+    fake_paddle("gpu", cuda=False)
+    paddle_ocr._load()
+    assert [o["device"] for o in FakePaddleOCR.made] == ["cpu"]
+    assert "PaddleOCR cannot use the GPU, using the CPU" in caplog.text
+
+
+def test_a_gpu_paddle_cannot_load_on_reads_on_the_cpu(fake_paddle, monkeypatch) -> None:
+    fake_paddle("gpu")
+    monkeypatch.setattr(FakePaddleOCR, "fail_on", ("gpu",))
+    paddle_ocr._load()
+    assert paddle_ocr._device == "cpu"
+    assert [o["device"] for o in FakePaddleOCR.made] == ["cpu"]
+
+
+def test_a_page_the_gpu_fails_on_is_read_again_on_the_cpu(fake_paddle, monkeypatch, caplog):
+    fake_paddle("gpu")
+    monkeypatch.setattr(FakePaddleOCR, "fail_predict_on", ("gpu",))
+    page = io.BytesIO()
+    Image.new("RGB", (20, 20), "white").save(page, "PNG")
+    lines = paddle_ocr._lines(page.getvalue())
+    assert [text for text, _, _ in lines] == [STATEMENT_LINES[0][0], STATEMENT_LINES[1][0]]
+    assert [o["device"] for o in FakePaddleOCR.made] == ["gpu", "cpu"]
+    assert paddle_ocr._device == "cpu"  # the rest of this process reads on the CPU
+    assert "PaddleOCR failed on the GPU, using the CPU" in caplog.text

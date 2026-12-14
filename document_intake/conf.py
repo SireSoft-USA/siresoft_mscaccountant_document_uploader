@@ -141,6 +141,9 @@ DEFAULTS: dict[str, Any] = {
     # process loads its own copy; pages are read one at a time inside a process).
     "PADDLE_OCR_LANG": "en",
     "PADDLE_OCR_CPU_THREADS": 8,
+    # Where PaddleOCR runs: "cpu", "gpu" (the first GPU) or "gpu:1". A GPU needs the GPU
+    # build of Paddle (docs/PADDLE_OCR.md); when it cannot be used, the CPU reads.
+    "PADDLE_OCR_DEVICE": "cpu",
     # oneDNN (MKL-DNN) speeds Paddle up on Intel CPUs, but some Paddle 3 builds fail with it
     # ("ConvertPirAttribute2RuntimeAttribute not support"). Off unless turned on.
     "PADDLE_OCR_MKLDNN": False,

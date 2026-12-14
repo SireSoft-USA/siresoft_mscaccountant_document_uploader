@@ -1,0 +1,14 @@
+# The worker sees the server's NVIDIA GPUs, for PaddleOCR (docs/PADDLE_OCR.md).
+# Needs the NVIDIA Container Toolkit on the server. Added to the other compose files,
+# e.g. in .env:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.override.yml:docker-compose.gpu.yml
+# Only the worker reads scans; the web, database and Redis containers get no GPU.
+services:
+  worker:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

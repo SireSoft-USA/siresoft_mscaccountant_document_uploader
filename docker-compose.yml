@@ -10,6 +10,8 @@ x-app: &app
       INSTALL_DEV: "true"
       # true: PaddleOCR in the image (then INTAKE_OCR_ENGINE=paddle in .env).
       INSTALL_PADDLE: ${INSTALL_PADDLE:-false}
+      # true: Paddle's GPU build (with docker-compose.gpu.yml; docs/PADDLE_OCR.md).
+      PADDLE_GPU: ${PADDLE_GPU:-false}
   env_file: .env
   environment:
     DATABASE_URL: postgres://intake:intake@db:5432/intake

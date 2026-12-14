@@ -53,6 +53,7 @@ takes disk space.
 |---|---|---|
 | `INTAKE_OCR_ENGINE` | `tesseract` | `paddle` to read scans with PaddleOCR |
 | `INTAKE_PADDLE_OCR_CPU_THREADS` | 8 | CPU threads per Celery process |
+| `INTAKE_PADDLE_OCR_DEVICE` | `cpu` | `gpu` or `gpu:1`: read on the GPU (see above) |
 | `INTAKE_PADDLE_OCR_LANG` | `en` | recognition language |
 | `INTAKE_PADDLE_OCR_MKLDNN` | false | oneDNN speed-up for Intel CPUs (see below) |
 | `INTAKE_OCR_DPI` | 300 | resolution scans are rendered at for OCR (Tesseract and PaddleOCR) |
@@ -74,6 +75,39 @@ Tesseract only.
 **oneDNN.** Off by default: with some Paddle 3 builds on the CPU it fails with
 `ConvertPirAttribute2RuntimeAttribute not support`. Turn it on only after a test scan
 works with it; it can make Paddle noticeably faster on Intel CPUs.
+
+## On the GPU (Docker)
+
+PaddleOCR can read on an NVIDIA GPU instead of the CPU. Three things are needed:
+
+1. **The NVIDIA Container Toolkit on the server**, so containers can see the GPU (Rocky
+   Linux: NVIDIA's `nvidia-container-toolkit` package, then
+   `sudo nvidia-ctk runtime configure --runtime=docker` and `sudo systemctl restart docker`;
+   that restart stops every container on the server for a moment). Check:
+   `docker run --rm --gpus all nvidia/cuda:11.8.0-base-ubuntu22.04 nvidia-smi`.
+2. **Paddle's GPU build in the image**: `PADDLE_GPU=true` next to `INSTALL_PADDLE=true`, then
+   `docker compose build`. The default is `paddlepaddle-gpu==3.0.0` built for CUDA 11.8
+   (`PADDLE_GPU_PACKAGE`, `PADDLE_GPU_INDEX` build arguments change it). The image grows
+   by about 3 GB.
+3. **The worker sees the GPU** (`docker-compose.gpu.yml`) and PaddleOCR is told to use it:
+
+   ```
+   COMPOSE_FILE=docker-compose.yml:docker-compose.override.yml:docker-compose.gpu.yml
+   INTAKE_PADDLE_OCR_DEVICE=gpu        # or gpu:1 for the second card
+   ```
+
+   Leave `docker-compose.override.yml` out of `COMPOSE_FILE` if there is none.
+
+Check: the worker log shows `PaddleOCR loaded` with `"device": "gpu"`, and `nvidia-smi`
+lists a python process while a scan is read. When Paddle cannot use the card (a CPU build,
+no driver in the container, a card older than the build supports) the log shows
+`PaddleOCR cannot use the GPU, using the CPU` or `PaddleOCR failed on the GPU, using the
+CPU`, and the scan is read on the CPU as before.
+
+GPU memory is taken as needed (`FLAGS_allocator_strategy=auto_growth`), not reserved at
+start. Every Celery process loads its own PaddleOCR (`CELERY_CONCURRENCY`), and Ollama uses
+the same cards: with 8 GB cards, put PaddleOCR on the card Ollama needs least
+(`gpu:1`), or lower `CELERY_CONCURRENCY`.
 
 ## When PaddleOCR cannot run
 

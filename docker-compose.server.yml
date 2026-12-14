@@ -14,6 +14,8 @@ x-app: &app
     args:
       # true (in .env.server): PaddleOCR in the image; then also INTAKE_OCR_ENGINE=paddle.
       INSTALL_PADDLE: ${INSTALL_PADDLE:-false}
+      # true: Paddle's GPU build (with docker-compose.gpu.yml; docs/PADDLE_OCR.md).
+      PADDLE_GPU: ${PADDLE_GPU:-false}
   image: msc-intake:latest
   restart: unless-stopped
   env_file: .env.server
