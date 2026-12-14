@@ -86,7 +86,8 @@ PaddleOCR can read on an NVIDIA GPU instead of the CPU. Three things are needed:
    that restart stops every container on the server for a moment). Check:
    `docker run --rm --gpus all nvidia/cuda:11.8.0-base-ubuntu22.04 nvidia-smi`.
 2. **Paddle's GPU build in the image**: `PADDLE_GPU=true` next to `INSTALL_PADDLE=true`, then
-   `docker compose build`. The default is `paddlepaddle-gpu==3.0.0` built for CUDA 11.8
+   `docker compose build`. The default is `paddlepaddle-gpu==3.3.1` (the CPU build's version; 3.0.0 cannot read
+   PaddleOCR's current models) built for CUDA 11.8
    (`PADDLE_GPU_PACKAGE`, `PADDLE_GPU_INDEX` build arguments change it). The image grows
    by about 3 GB. This build cannot load without the NVIDIA driver, which a build does not
    have, so its model files are downloaded at the first scan instead (the server needs

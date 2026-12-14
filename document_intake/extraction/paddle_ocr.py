@@ -84,9 +84,11 @@ def _on_gpu(device: str) -> Any:
             raise RuntimeError("this Paddle build has no GPU support")
         return _create(device)
     except Exception as exc:
+        # Paddle's own message (no document content: nothing has been read yet) says why,
+        # for example a card older than the build supports.
         logger.warning(
             "PaddleOCR cannot use the GPU, using the CPU",
-            extra={"device": device, "error": type(exc).__name__},
+            extra={"device": device, "error": type(exc).__name__, "detail": str(exc)[:300]},
         )
         return None
 

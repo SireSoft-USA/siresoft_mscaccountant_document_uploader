@@ -27,7 +27,9 @@ ARG INSTALL_PADDLE=false
 # the CPU one, from Paddle's own package index. About 3 GB more. The CUDA 11.8 build is the
 # default: it still runs on older cards (Maxwell, Pascal) that newer CUDA builds dropped.
 ARG PADDLE_GPU=false
-ARG PADDLE_GPU_PACKAGE=paddlepaddle-gpu==3.0.0
+# The same Paddle version as the CPU build (uv.lock): PaddleOCR's current models need it
+# (3.0.0 fails on them with "Type of attribute: strides is not right").
+ARG PADDLE_GPU_PACKAGE=paddlepaddle-gpu==3.3.1
 ARG PADDLE_GPU_INDEX=https://www.paddlepaddle.org.cn/packages/stable/cu118/
 # Where PaddleOCR keeps its model files (downloaded below, once, while building). The
 # download libraries (Hugging Face, ModelScope) keep their own caches there too: the app
