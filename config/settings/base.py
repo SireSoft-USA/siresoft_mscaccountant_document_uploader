@@ -220,6 +220,7 @@ for _key, _var in (
 for _key, _var in (
     ("OCR_ENGINE", "INTAKE_OCR_ENGINE"),
     ("PADDLE_OCR_LANG", "INTAKE_PADDLE_OCR_LANG"),
+    ("SPLIT_BY", "INTAKE_SPLIT_BY"),
 ):
     if env.str(_var, default=""):
         DOCUMENT_INTAKE[_key] = env.str(_var)

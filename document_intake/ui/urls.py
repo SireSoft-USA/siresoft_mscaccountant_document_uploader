@@ -25,6 +25,7 @@ urlpatterns = [
     path(doc + "export.csv", views.export_csv, name="export-csv"),
     path(doc + "export.xlsx", views.export_xlsx, name="export-xlsx"),
     path(doc + "export.json", views.export_json, name="export-json"),
+    path(doc + "excel-files.zip", views.export_parts_zip, name="export-parts-zip"),
     path(doc + "send-to-portal/", views.send_to_portal, name="send-to-portal"),
     path(doc + "activity/", views.activity_list, name="activity"),
     # The MSC portal: the page Scan lands on while the file is fetched, and the Excel sent back
