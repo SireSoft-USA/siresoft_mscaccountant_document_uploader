@@ -10,14 +10,15 @@ from __future__ import annotations
 import io
 from dataclasses import replace
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from PIL import Image
 
 from document_intake.exceptions import ProviderUnavailable
 from document_intake.extraction import quality, schemas, sources
-from document_intake.models import DocType, DocumentStatus, ExtractionMethod
-from document_intake.services import bank_extraction, card_extraction, extraction
+from document_intake.models import DocType, Document, DocumentStatus, ExtractionMethod
+from document_intake.services import bank_extraction, card_extraction, extraction, purge
 from document_intake.services.extraction import PreparedInput, run_extraction
 from document_intake.tests.factories import DocumentFactory
 from document_intake.tests.fakes import FakeProvider
@@ -182,3 +183,50 @@ def test_a_card_statement_page_goes_as_text(ocr_text_mode) -> None:
     assert request.images == ()
     assert "Balance Due 1,250.00" in request.user
     assert "This is page 1 of 1." in request.user
+
+
+# ------------------------------------------------------------------ split parts: OCR once
+
+
+@pytest.mark.django_db
+def test_split_parts_keep_their_ocr_text_and_are_not_read_again(user, monkeypatch):
+    reads: list[int] = []
+
+    def ocr(data: bytes) -> str:
+        reads.append(1)
+        return sources.joined_pages([PAGE_ONE, PAGE_TWO, "Third page of the scan, 3.00"])
+
+    monkeypatch.setattr(sources, "ocr_pdf_text", ocr)
+    parent = DocumentFactory(
+        uploaded_by=user, content=scan(3), doc_type=DocType.INVOICE, original_filename="s.pdf"
+    )
+
+    assert run_extraction(parent.id, FakeProvider(dict(ANSWER))) is None
+    assert len(reads) == 1
+    parts = list(Document.objects.filter(split_from=parent).order_by("source_first_page"))
+    assert [part.ocr_text for part in parts] == [
+        sources.joined_pages([PAGE_ONE]),
+        sources.joined_pages([PAGE_TWO]),
+        sources.joined_pages(["Third page of the scan, 3.00"]),
+    ]
+
+    result = run_extraction(parts[1].id, FakeProvider(dict(ANSWER)))
+
+    assert len(reads) == 1  # the part was not read by OCR again
+    assert result is not None
+    assert result.extraction_method == ExtractionMethod.VISION_OCR
+    assert "Balance Due 1,250.00" in result.raw_text
+
+
+def test_ocr_text_for_another_page_count_is_not_reused(monkeypatch) -> None:
+    monkeypatch.setattr(sources, "ocr_pdf_text", lambda data: sources.joined_pages(["a", "b"]))
+    given = sources.joined_pages([PAGE_ONE])
+    assert extraction.prepare_input(scan(2), "application/pdf", given).ocr_text != given
+
+
+@pytest.mark.django_db
+def test_purge_clears_the_kept_ocr_text(staff_user) -> None:
+    document = DocumentFactory(uploaded_by=staff_user, ocr_text=sources.joined_pages([PAGE_ONE]))
+    with patch("django.db.transaction.on_commit", lambda fn: fn()):
+        purge.purge_document(document, staff_user)
+    assert Document.all_objects.get(pk=document.pk).ocr_text == ""

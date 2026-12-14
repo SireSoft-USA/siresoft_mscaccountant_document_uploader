@@ -63,8 +63,11 @@ class DocumentAdmin(ReadOnlyAdminMixin, admin.ModelAdmin):  # type: ignore[type-
     list_select_related = ("uploaded_by",)
     # ``file`` is replaced by ``stored_path``: the admin would otherwise ask the private
     # storage for a public URL, which it deliberately refuses to build.
-    exclude = ("file",)
-    readonly_fields = [f.name for f in Document._meta.fields if f.name != "file"] + ["stored_path"]
+    # ``ocr_text`` (a split part's page text, only for reading it) is not shown either.
+    exclude = ("file", "ocr_text")
+    readonly_fields = [
+        f.name for f in Document._meta.fields if f.name not in ("file", "ocr_text")
+    ] + ["stored_path"]
     inlines = (ExtractionResultInline, AuditLogInline)
     date_hierarchy = "created_at"
 

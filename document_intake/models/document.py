@@ -94,6 +94,9 @@ class Document(SoftDeleteModel):
     # Every page of the file in this part, in the part's order: [8, 2] when an invoice's
     # first page was scanned last. Empty for parts made before it was kept.
     source_page_numbers = models.JSONField(default=list, blank=True)
+    # A part of a scanned file: the OCR text of its pages, read when that file was read, so
+    # the part is not read by OCR a second time. Empty otherwise; cleared by purge.
+    ocr_text = models.TextField(blank=True, default="")
 
     doc_type = models.CharField(max_length=32, choices=DocType.choices, default=DocType.AUTO)
     detected_doc_type = models.CharField(

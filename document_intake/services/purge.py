@@ -70,6 +70,7 @@ def _purge_one(document: Document, actor: Any, files: list[str]) -> None:
     document.original_filename = PURGED_NAME
     document.company_name = ""
     document.error_message = ""
+    document.ocr_text = ""
     document.sha256 = _NO_FINGERPRINT
     document.purged_at = now
     if document.deleted_at is None:

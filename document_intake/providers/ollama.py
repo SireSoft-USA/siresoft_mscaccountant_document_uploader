@@ -6,6 +6,12 @@ The schema reaches the model in one of two ways (``OLLAMA_SCHEMA_MODE``):
 - ``format``: sent as Ollama's ``format``, which constrains every generated token.
 
 Either way the answer is validated with jsonschema before it is used.
+
+In ``prompt`` mode a small model sometimes writes JSON that does not parse: an inch mark
+copied into a description (``Bags 35"x47"``) without its backslash, or a comma before a
+closing bracket. The answer is repaired first (``repair_json``). When it still does not
+parse or match the schema, the next attempt adds ``format``, so Ollama itself keeps the
+JSON valid: at temperature 0 the same request would only give the same answer again.
 """
 
 from __future__ import annotations
@@ -69,15 +75,15 @@ class OllamaProvider(ExtractionProvider):
 
     def complete_json(self, request: ModelRequest) -> ModelResponse:
         model = self.model_for(vision=request.vision)
-        payload = self._payload(model, request)
         last_error: Exception | None = None
         server_errors = 0
+        constrained = False
         for attempt in range(self.max_retries + 1):
             if attempt:
                 time.sleep(self.backoff * (2 ** (attempt - 1)))
             started = time.monotonic()
             try:
-                content, usage = self._post_chat(payload)
+                content, usage = self._post_chat(self._payload(model, request, constrained))
                 data = self._parse(content, request.schema)
             except (ProviderUnavailable, MalformedModelOutput) as exc:
                 last_error = exc
@@ -86,6 +92,11 @@ class OllamaProvider(ExtractionProvider):
                     extra={"attempt": attempt + 1, "model": model, "error": exc.code},
                 )
                 server_errors = server_errors + 1 if isinstance(exc, _ServerError) else 0
+                if isinstance(exc, MalformedModelOutput) and not constrained:
+                    # Same request, same answer at temperature 0: ask again with Ollama
+                    # keeping the JSON valid.
+                    constrained = True
+                    logger.info("ollama retry with constrained JSON", extra={"model": model})
                 if request.vision and server_errors >= 2:
                     # Ollama itself fails on the page image (its runner crashed, or the GPU
                     # cannot hold the image): asking again, here or in a task retry, gives
@@ -168,7 +179,11 @@ class OllamaProvider(ExtractionProvider):
             )
         return mode
 
-    def _payload(self, model: str, request: ModelRequest) -> dict[str, Any]:
+    def _payload(
+        self, model: str, request: ModelRequest, constrained: bool = False
+    ) -> dict[str, Any]:
+        """The /api/chat body. ``constrained``: also send the schema as ``format`` (a retry
+        after output that did not parse); the schema stays in the message as well."""
         mode = self.schema_mode()
         user = request.user
         if mode == "prompt":
@@ -191,7 +206,7 @@ class OllamaProvider(ExtractionProvider):
             "options": options,
             "messages": [{"role": "system", "content": request.system}, user_message],
         }
-        if mode == "format":
+        if mode == "format" or constrained:
             payload["format"] = request.schema
         return payload
 
@@ -271,10 +286,15 @@ class OllamaProvider(ExtractionProvider):
 
     @classmethod
     def _parse(cls, content: str, schema: dict[str, Any]) -> dict[str, Any]:
+        text = cls._json_text(content)
         try:
-            data = json.loads(cls._json_text(content))
+            data = json.loads(text)
         except json.JSONDecodeError as exc:
-            raise MalformedModelOutput("The model output is not valid JSON.") from exc
+            try:
+                data = json.loads(repair_json(text))
+            except json.JSONDecodeError:
+                raise MalformedModelOutput("The model output is not valid JSON.") from exc
+            logger.info("model JSON repaired")
         if not isinstance(data, dict):
             raise MalformedModelOutput("The model output is not a JSON object.")
         shaped: dict[str, Any] = conform(data, schema)
@@ -286,6 +306,58 @@ class OllamaProvider(ExtractionProvider):
                 f"The model output does not match the schema at {path}."
             ) from exc
         return shaped
+
+
+_CLOSERS = ",}]:"
+_ESCAPES = {"\n": "\\n", "\r": "\\r", "\t": "\\t"}
+
+
+def repair_json(text: str) -> str:
+    """JSON a model wrote with the usual slips, made parseable where the intent is clear.
+
+    - A quote inside a string that does not end it (an inch mark: ``35"x47"``): a quote
+      ends a string only when the next non-space character is ``,`` ``}`` ``]`` ``:`` or
+      the end; any other quote gets its backslash.
+    - Line breaks and tabs inside a string are escaped.
+    - A comma right before ``}`` or ``]`` is dropped.
+
+    Nothing is guessed beyond that: what still does not parse is rejected as before, and
+    what parses is still checked against the schema.
+    """
+    out: list[str] = []
+    in_string = False
+    i, n = 0, len(text)
+    while i < n:
+        char = text[i]
+        if in_string:
+            if char == "\\":
+                out.append(text[i : i + 2])
+                i += 2
+                continue
+            if char == '"':
+                j = i + 1
+                while j < n and text[j] in " \t\r\n":
+                    j += 1
+                if j >= n or text[j] in _CLOSERS:
+                    in_string = False
+                    out.append(char)
+                else:
+                    out.append('\\"')
+            else:
+                out.append(_ESCAPES.get(char, char))
+        elif char == '"':
+            in_string = True
+            out.append(char)
+        elif char == ",":
+            j = i + 1
+            while j < n and text[j] in " \t\r\n":
+                j += 1
+            if j >= n or text[j] not in "}]":
+                out.append(char)
+        else:
+            out.append(char)
+        i += 1
+    return "".join(out)
 
 
 # Ollama: "request (17444 tokens) exceeds the available context size (12288 tokens)".

@@ -154,3 +154,18 @@ statements page by page, and auto-detect too.
 
 Compare a few real scans with both settings before keeping `ocr_text`. After changing it,
 `sudo systemctl restart msc-intake`, then Reprocess.
+
+A file split into parts is read by OCR once: each part keeps the OCR text of its own pages
+and is not read again.
+
+### Check that the GPU really reads
+
+On a Quadro M5000 (Maxwell, 2015) PaddleOCR loaded on the GPU and ran without any error,
+but found no text at all (the same page on the CPU: 168 lines). The OCR text was then
+empty, so every scan went to the model as images. After switching to the GPU, read one
+real page with `paddle_ocr._create("gpu")` and `paddle_ocr._create("cpu")` (`predict`) and
+compare the number of `rec_texts`; the worker log of a scan should also show
+`scan sent as OCR text` when `INTAKE_SCAN_INPUT=ocr_text`.
+
+If the GPU finds nothing, set `INTAKE_PADDLE_OCR_DEVICE=cpu`: the model still runs on the
+GPU with `INTAKE_SCAN_INPUT=ocr_text`.

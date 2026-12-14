@@ -130,11 +130,14 @@ class PreparedInput:
         return self.text or self.ocr_text
 
 
-def prepare_input(data: bytes, mime_type: str) -> PreparedInput:
+def prepare_input(data: bytes, mime_type: str, ocr_text: str = "") -> PreparedInput:
     """Route a document.
 
     PDF with a usable text layer -> pdfplumber text (no vision call).
     Scanned PDF or image -> page images for the vision model.
+
+    ``ocr_text``: a scanned PDF's pages already read by OCR (a part of a split file); used
+    instead of reading them again when it has one text per page.
     """
     if mime_type == "application/pdf":
         pdf = sources.read_pdf_text(io.BytesIO(data))
@@ -148,7 +151,17 @@ def prepare_input(data: bytes, mime_type: str) -> PreparedInput:
         # The model gets at most MAX_VISION_PAGES page images; OCR reads every page, so a
         # file of several invoices is still split, and the rest is reported as not read.
         first = int(intake_settings.MAX_VISION_PAGES)
-        return _vision(pdf.page_count, sources.render_pdf_pages(data, first=first), pdf=data)
+        images = sources.render_pdf_pages(data, first=first)
+        if ocr_text and len(processor.split_pages(ocr_text)) == pdf.page_count:
+            logger.info("OCR text reused", extra={"pages": pdf.page_count})
+            return PreparedInput(
+                ExtractionMethod.VISION_OCR,
+                pdf.page_count,
+                images=tuple(images),
+                ocr_text=ocr_text,
+                pdf=data,
+            )
+        return _vision(pdf.page_count, images, pdf=data)
     if mime_type.startswith("image/"):
         return _vision(1, sources.load_image(data))
     raise ExtractionError(f"No extraction route for content type {mime_type}.")
@@ -316,7 +329,7 @@ def _extract(
 
     with document.file.open("rb") as fp:
         data = fp.read()
-    prepared = prepare_input(data, document.mime_type)
+    prepared = prepare_input(data, document.mime_type, document.ocr_text)
     every_page = prepared.checking_text  # OCR of a long scan: also the pages not sent
 
     doc_type = document.doc_type
@@ -332,7 +345,8 @@ def _extract(
     # Several invoices or receipts in one PDF: each becomes its own document, read alone.
     parts = splitting.parts_of(document, doc_type, every_page)
     if parts:
-        splitting.split_document(document, data, parts, detected)
+        scanned = prepared.method == ExtractionMethod.VISION_OCR
+        splitting.split_document(document, data, parts, detected, every_page if scanned else "")
         return None
 
     unread = prepared.pages_not_read

@@ -59,9 +59,17 @@ def _name(original: str, pages: Sequence[int]) -> str:
 
 
 def split_document(
-    document: Document, data: bytes, groups: Sequence[Sequence[int]], detected: str = ""
+    document: Document,
+    data: bytes,
+    groups: Sequence[Sequence[int]],
+    detected: str = "",
+    ocr_text: str = "",
 ) -> list[Document]:
-    """Store each group of pages as a new document, queue it, and mark ``document`` split."""
+    """Store each group of pages as a new document, queue it, and mark ``document`` split.
+
+    ``ocr_text``: the scanned file's OCR text ("--- Page n ---" pages); each part keeps the
+    text of its own pages, so it is not read by OCR again."""
+    ocr_pages = processor.split_pages(ocr_text)
     parts: list[Document] = []
     try:
         with transaction.atomic():
@@ -84,6 +92,7 @@ def split_document(
                     source_first_page=pages[0],
                     source_last_page=pages[-1],
                     source_page_numbers=list(pages),
+                    ocr_text=_pages_text(ocr_pages, pages),
                 )
                 # The storage name is built from the part's own id (see document_upload_to).
                 part.file.save(part.original_filename, ContentFile(content), save=False)
@@ -116,6 +125,14 @@ def split_document(
         raise
     logger.info("document split", extra={"document_id": str(document.id), "parts": len(parts)})
     return parts
+
+
+def _pages_text(ocr_pages: Sequence[str], pages: Sequence[int]) -> str:
+    """The OCR text of ``pages`` (numbered from 1), renumbered from 1; "" when OCR did not
+    read them all."""
+    if not ocr_pages or any(n < 1 or n > len(ocr_pages) for n in pages):
+        return ""
+    return sources.joined_pages([ocr_pages[n - 1] for n in pages])
 
 
 def _enqueue(ids: Sequence[uuid.UUID]) -> None:

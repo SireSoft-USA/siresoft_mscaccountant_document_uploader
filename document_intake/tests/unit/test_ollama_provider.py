@@ -11,7 +11,7 @@ from django.test import override_settings
 from document_intake.exceptions import ExtractionError, MalformedModelOutput, ProviderUnavailable
 from document_intake.extraction.schemas import RECEIPT_INVOICE_SCHEMA
 from document_intake.providers.base import ModelRequest, conform, get_provider
-from document_intake.providers.ollama import SCHEMA_INSTRUCTION, OllamaProvider
+from document_intake.providers.ollama import SCHEMA_INSTRUCTION, OllamaProvider, repair_json
 
 SCHEMA = {
     "type": "object",
@@ -381,3 +381,68 @@ def test_chat_is_not_retried() -> None:
     with pytest.raises(ProviderUnavailable):
         provider.chat([{"role": "user", "content": "hi"}], TOOLS)
     assert len(seen) == 1
+
+
+# ------------------------------------------------------------------ JSON a model got wrong
+# Seen on the server (qwen2.5:7b, a scanned invoice): an inch mark in a description,
+# written without its backslash, broke the JSON on every attempt.
+
+
+def test_an_inch_mark_in_a_description_is_repaired() -> None:
+    answer = '{"vendor": "Sample Supply", "total": "Bags - Black - 35"x47\\""}'
+    provider, seen = make_provider(lambda r: chat_reply(answer))
+    data = provider.complete_json(request()).data
+    assert data == {"vendor": "Sample Supply", "total": 'Bags - Black - 35"x47"'}
+    assert len(seen) == 1
+
+
+@pytest.mark.parametrize(
+    ("broken", "expected"),
+    [
+        ('{"a": "21" Hairnets"}', {"a": '21" Hairnets'}),
+        ('{"a": "6\'2" tall", "b": "x"}', {"a": "6'2\" tall", "b": "x"}),
+        ('{"a": "line one\nline two"}', {"a": "line one\nline two"}),
+        ('{"a": [1, 2, ], "b": "x",}', {"a": [1, 2], "b": "x"}),
+        ('{"a": "already \\"fine\\""}', {"a": 'already "fine"'}),
+        (
+            '{"a": "comma, inside", "b": "colon: inside"}',
+            {"a": "comma, inside", "b": "colon: inside"},
+        ),
+    ],
+)
+def test_repair_json(broken: str, expected: dict) -> None:
+    assert json.loads(repair_json(broken)) == expected
+
+
+def test_valid_json_is_not_changed_by_repair() -> None:
+    text = json.dumps({"a": 'Bags 35"x47"', "b": [1, {"c": "d, e"}], "f": None})
+    assert repair_json(text) == text
+
+
+def test_output_that_cannot_be_repaired_is_asked_again_with_constrained_json() -> None:
+    answers = iter(["not json {", '{"vendor": "A", "total": "2.00"}'])
+    provider, seen = make_provider(lambda r: chat_reply(next(answers)))
+    assert provider.complete_json(request()).data["total"] == "2.00"
+    first, second = (json.loads(r.content) for r in seen)
+    assert "format" not in first
+    assert second["format"] == SCHEMA
+    # The schema stays in the message too: only the decoding is constrained.
+    assert SCHEMA_INSTRUCTION in second["messages"][1]["content"]
+
+
+def test_an_answer_that_misses_the_schema_is_also_asked_again_constrained() -> None:
+    answers = iter(['{"vendor": 5, "total": null}', '{"vendor": "A", "total": null}'])
+    provider, seen = make_provider(lambda r: chat_reply(next(answers)))
+    assert provider.complete_json(request()).data["vendor"] == "A"
+    assert "format" in json.loads(seen[1].content)
+
+
+def test_constrained_retry_keeps_page_images_and_their_options(settings) -> None:
+    settings.DOCUMENT_INTAKE = {**settings.DOCUMENT_INTAKE, "OLLAMA_VISION_NUM_GPU": 0}
+    answers = iter(["oops", '{"vendor": "A", "total": "1.00"}'])
+    provider, seen = make_provider(lambda r: chat_reply(next(answers)))
+    provider.complete_json(request(images=(b"PNG",), vision=True))
+    second = json.loads(seen[1].content)
+    assert second["format"] == SCHEMA
+    assert second["messages"][1]["images"]
+    assert second["options"]["num_gpu"] == 0
