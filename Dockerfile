@@ -28,9 +28,14 @@ ARG INSTALL_PADDLE=false
 ARG PADDLE_GPU=false
 ARG PADDLE_GPU_PACKAGE=paddlepaddle-gpu==3.0.0
 ARG PADDLE_GPU_INDEX=https://www.paddlepaddle.org.cn/packages/stable/cu118/
-# Where PaddleOCR keeps its model files (downloaded below, once, while building).
+# Where PaddleOCR keeps its model files (downloaded below, once, while building). The
+# download libraries (Hugging Face, ModelScope) keep their own caches there too: the app
+# user cannot write to /app/.cache.
 ENV PADDLE_PDX_CACHE_HOME=/opt/paddlex \
-    PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True
+    PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True \
+    HF_HOME=/opt/paddlex/huggingface \
+    MODELSCOPE_CACHE=/opt/paddlex/modelscope \
+    XDG_CACHE_HOME=/opt/paddlex/cache
 COPY pyproject.toml uv.lock ./
 RUN extras=""; \
     if [ "$INSTALL_PADDLE" = "true" ]; then \
@@ -54,7 +59,10 @@ RUN groupadd --system app && useradd --system --gid app --home /app app \
 USER app
 
 # Download PaddleOCR's model files now, so the server never fetches them while working.
-RUN if [ "$INSTALL_PADDLE" = "true" ]; then \
+# Not with Paddle's GPU build: it cannot even load without the NVIDIA driver, which a build
+# does not have. Then the worker downloads them at its first scan, into the volume of
+# docker-compose.gpu.yml, which keeps them.
+RUN if [ "$INSTALL_PADDLE" = "true" ] && [ "$PADDLE_GPU" != "true" ]; then \
         python -c "from paddleocr import PaddleOCR; PaddleOCR(lang='en', use_doc_orientation_classify=False, use_doc_unwarping=False, use_textline_orientation=False, device='cpu', enable_mkldnn=False)"; \
     fi
 

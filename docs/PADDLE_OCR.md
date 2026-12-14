@@ -88,7 +88,10 @@ PaddleOCR can read on an NVIDIA GPU instead of the CPU. Three things are needed:
 2. **Paddle's GPU build in the image**: `PADDLE_GPU=true` next to `INSTALL_PADDLE=true`, then
    `docker compose build`. The default is `paddlepaddle-gpu==3.0.0` built for CUDA 11.8
    (`PADDLE_GPU_PACKAGE`, `PADDLE_GPU_INDEX` build arguments change it). The image grows
-   by about 3 GB.
+   by about 3 GB. This build cannot load without the NVIDIA driver, which a build does not
+   have, so its model files are downloaded at the first scan instead (the server needs
+   internet access then) and kept in the `paddlex` volume of `docker-compose.gpu.yml`.
+   Without that file the worker has no driver either, and scans are read by Tesseract.
 3. **The worker sees the GPU** (`docker-compose.gpu.yml`) and PaddleOCR is told to use it:
 
    ```
@@ -103,6 +106,13 @@ lists a python process while a scan is read. When Paddle cannot use the card (a 
 no driver in the container, a card older than the build supports) the log shows
 `PaddleOCR cannot use the GPU, using the CPU` or `PaddleOCR failed on the GPU, using the
 CPU`, and the scan is read on the CPU as before.
+
+Download the model files once, right after the first start, so the worker processes do
+not all fetch them at the same first scan:
+
+```
+docker exec msc-intake-worker-1 python manage.py shell -c "from document_intake.extraction import paddle_ocr; paddle_ocr._load(); print(paddle_ocr._device)"
+```
 
 GPU memory is taken as needed (`FLAGS_allocator_strategy=auto_growth`), not reserved at
 start. Every Celery process loads its own PaddleOCR (`CELERY_CONCURRENCY`), and Ollama uses

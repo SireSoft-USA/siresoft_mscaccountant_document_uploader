@@ -3,8 +3,12 @@
 # e.g. in .env:
 #   COMPOSE_FILE=docker-compose.yml:docker-compose.override.yml:docker-compose.gpu.yml
 # Only the worker reads scans; the web, database and Redis containers get no GPU.
+# Paddle's GPU build cannot load while the image is built (no driver then), so its model
+# files are downloaded at the first scan and kept in the volume "paddlex".
 services:
   worker:
+    volumes:
+      - paddlex:/opt/paddlex
     deploy:
       resources:
         reservations:
@@ -12,3 +16,6 @@ services:
             - driver: nvidia
               count: all
               capabilities: [gpu]
+
+volumes:
+  paddlex:
