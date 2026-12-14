@@ -36,6 +36,12 @@ ANSWER: dict[str, Any] = {
 }
 
 
+@pytest.fixture(autouse=True)
+def _split_by_invoice(settings) -> None:
+    """One long invoice: its pages stay together (SPLIT_BY="invoice")."""
+    settings.DOCUMENT_INTAKE = {**settings.DOCUMENT_INTAKE, "SPLIT_BY": "invoice"}
+
+
 def scan(pages: int) -> bytes:
     """An image-only PDF (no text layer), like a scanner produces."""
     images = [Image.new("RGB", (300, 400), "white") for _ in range(pages)]

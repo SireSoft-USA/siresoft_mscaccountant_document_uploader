@@ -1014,6 +1014,18 @@ def export_xlsx(request: HttpRequest, pk: Any) -> HttpResponse:
 
 @intake_view
 @require_GET
+def export_parts_zip(request: HttpRequest, pk: Any) -> HttpResponse:
+    """A split file: every part's Excel file, in one zip."""
+    document = get_document(request, pk, review_action=True)
+    try:
+        filename, content = export.export_parts_zip(document, request.user)
+    except IntakeError as exc:
+        return HttpResponse(str(exc), status=409, content_type="text/plain")
+    return _download(filename, content, "application/zip")
+
+
+@intake_view
+@require_GET
 def export_json(request: HttpRequest, pk: Any) -> HttpResponse:
     """The document's data as JSON: the same JSON "Send to portal" sends."""
     document = get_document(request, pk, review_action=True)

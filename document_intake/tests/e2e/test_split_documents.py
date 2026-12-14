@@ -43,6 +43,13 @@ GST/HST No. 800000000 Balance Due ${total}
 """
 
 
+@pytest.fixture(autouse=True)
+def _split_by_invoice(settings) -> None:
+    """These tests are about keeping an invoice's pages together (SPLIT_BY="invoice");
+    every page on its own is tested in test_split_every_page.py."""
+    settings.DOCUMENT_INTAKE = {**settings.DOCUMENT_INTAKE, "SPLIT_BY": "invoice"}
+
+
 FOUR = [
     invoice_page("P10321", "15", "829.50"),
     invoice_page("P10265", "08", "1,125.50"),

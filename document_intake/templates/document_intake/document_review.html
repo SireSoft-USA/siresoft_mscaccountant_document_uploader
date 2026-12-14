@@ -149,6 +149,13 @@
         <li><a href="{% url 'document_intake:document-review' part.pk %}">{{ part.original_filename }}</a> ({{ part.get_status_display|lower }})</li>
         {% endfor %}
       </ul>
+      {% if can_review and split_parts %}
+      {% if splitting %}
+      <p class="field__hint">The Excel files can be downloaded once every document is read.</p>
+      {% else %}
+      <a class="btn" id="download-all-excel" href="{% url 'document_intake:export-parts-zip' document.pk %}" download>Download all Excel files (zip)</a>
+      {% endif %}
+      {% endif %}
     </div>
   {% elif document.status == "duplicate" %}
     <div class="notice notice--warn">

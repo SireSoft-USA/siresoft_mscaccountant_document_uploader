@@ -621,6 +621,42 @@ def export_xlsx(document: Document, actor: Any) -> tuple[str, bytes]:
     return f"{_stem(document, result)}.xlsx", content
 
 
+def export_parts_zip(document: Document, actor: Any) -> tuple[str, bytes]:
+    """(filename, .zip bytes): one Excel file per document made from a split file.
+
+    Raises InvalidTransition while a part is still being read, or when none has data.
+    A part that failed or was rejected has no Excel in the zip.
+    """
+    import zipfile
+
+    from . import xlsx
+
+    parts = list(Document.objects.filter(split_from=document).order_by("source_first_page"))
+    reading = [p for p in parts if p.status in (DocumentStatus.UPLOADED, DocumentStatus.PROCESSING)]
+    if reading:
+        raise InvalidTransition(
+            f"{len(reading)} of the {len(parts)} documents are still being read: "
+            "download them when they are done."
+        )
+    buffer = io.BytesIO()
+    names: set[str] = set()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for part in parts:
+            result = part.latest_result()
+            if result is None:
+                continue
+            name = f"{_stem(part, result)}.xlsx"
+            while name in names:
+                name = f"{name[:-5]}-{part.pk.hex[:6]}.xlsx"
+            names.add(name)
+            archive.writestr(name, xlsx.workbook(workbook_sheets(part, result)))
+            _exported(part, actor, result, "xlsx", mark=False, zip_of=str(document.pk))
+    if not names:
+        raise InvalidTransition("None of the documents made from this file has data yet.")
+    stem = document.original_filename.rsplit(".", 1)[0] or "documents"
+    return f"{stem} - Excel files.zip", buffer.getvalue()
+
+
 def export_json(document: Document, actor: Any) -> tuple[str, str]:
     """(filename, JSON text) of the document's data, the same JSON the portal receives."""
     result = _latest(document)

@@ -40,6 +40,10 @@ def parts_of(document: Document, doc_type: str, page_text: str) -> list[list[int
     pages = processor.split_pages(page_text)
     if len(pages) < 2:
         return []
+    if str(intake_settings.SPLIT_BY) == "page":
+        # Every page a document of its own (SPLIT_BY="invoice" keeps an invoice's pages
+        # together). An invoice over two pages then gives two parts.
+        return [[number] for number in range(1, len(pages) + 1)]
     groups = page_split.page_groups(pages)
     return groups if len(groups) > 1 else []
 
