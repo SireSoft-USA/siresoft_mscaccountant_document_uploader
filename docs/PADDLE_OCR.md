@@ -92,6 +92,9 @@ PaddleOCR can read on an NVIDIA GPU instead of the CPU. Three things are needed:
    have, so its model files are downloaded at the first scan instead (the server needs
    internet access then) and kept in the `paddlex` volume of `docker-compose.gpu.yml`.
    Without that file the worker has no driver either, and scans are read by Tesseract.
+   With that file the web image is built without PaddleOCR (it never reads scans), so the
+   large GPU build is made once. The build still needs about 40 GB free on the disk that
+   holds Docker's data; `docker builder prune -f` afterwards gives most of it back.
 3. **The worker sees the GPU** (`docker-compose.gpu.yml`) and PaddleOCR is told to use it:
 
    ```

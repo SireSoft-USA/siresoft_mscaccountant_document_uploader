@@ -2,10 +2,17 @@
 # Needs the NVIDIA Container Toolkit on the server. Added to the other compose files,
 # e.g. in .env:
 #   COMPOSE_FILE=docker-compose.yml:docker-compose.override.yml:docker-compose.gpu.yml
-# Only the worker reads scans; the web, database and Redis containers get no GPU.
 # Paddle's GPU build cannot load while the image is built (no driver then), so its model
 # files are downloaded at the first scan and kept in the volume "paddlex".
 services:
+  # Only the worker reads scans. The web container never runs OCR (it counts pages and
+  # draws previews), so its image is built without PaddleOCR: the GPU build is several GB,
+  # and building it twice filled the server's disk.
+  web:
+    build:
+      args:
+        INSTALL_PADDLE: "false"
+        PADDLE_GPU: "false"
   worker:
     volumes:
       - paddlex:/opt/paddlex
