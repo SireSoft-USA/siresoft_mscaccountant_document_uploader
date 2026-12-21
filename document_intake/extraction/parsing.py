@@ -136,16 +136,61 @@ def parse_printed_amount(value: Any) -> Decimal | None:
 
 
 _MONTHS = ("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
-_MONTH_DAY = re.compile(r"^([A-Z]{3,9})\.?\s*(\d{1,2})(?:\s*,?\s*(\d{4}))?$")
-_DAY_MONTH = re.compile(r"^(\d{1,2})\s*([A-Z]{3,9})\.?(?:\s*,?\s*(\d{4}))?$")
-_SLASH = re.compile(r"^(\d{1,2})/(\d{1,2})$")
+_SEP = r"[\s./,-]*"
+# A two-digit year needs a separator, so "MAY2021" is not May 20, 2021.
+_YEAR = r"(?:[\s./,'-]*(\d{4}|(?<=[\s./,'-])\d{2}))?"
+_ORDINAL = r"(?:ST|ND|RD|TH)?"
+_MONTH_DAY = re.compile(rf"^([A-Z]{{3,9}})\.?{_SEP}(\d{{1,2}}){_ORDINAL}{_YEAR}$")
+_DAY_MONTH = re.compile(rf"^(\d{{1,2}}){_ORDINAL}{_SEP}([A-Z]{{3,9}})\.?{_YEAR}$")
+_YEAR_MONTH_DAY = re.compile(r"^(\d{4})\s*[/.-]\s*(\d{1,2})\s*[/.-]\s*(\d{1,2})$")
+_YEAR_NAME_DAY = re.compile(r"^(\d{4})[\s./-]*([A-Z]{3,9})\.?[\s./-]*(\d{1,2})$")
+_NUMERIC = re.compile(r"^(\d{1,2})\s*([/.-])\s*(\d{1,2})(?:\s*\2\s*(\d{4}|\d{2}))?$")
+_WEEKDAY = re.compile(r"^(?:MON|TUE|WED|THU|FRI|SAT|SUN)[A-Z]*\.?,?\s+")
+_COMPACT = re.compile(r"^(\d{2})(\d{2})(\d{4})$")  # 06012021, only with a known order
+
+DAY_FIRST = "dmy"
+MONTH_FIRST = "mdy"
+# A printed row is at most this many days after the statement date (late postings).
+_AFTER_REFERENCE_DAYS = 3
+# ... and at most this many days before it (a statement covers a month or two).
+_BEFORE_REFERENCE_DAYS = 62
 
 
-def parse_printed_date(value: Any, reference: date | None) -> date | None:
-    """A statement row date ("12/03", "OCT6", "Oct 6, 2025"). Returns None for blank.
+def numeric_date_order(values: Any) -> str | None:
+    """DAY_FIRST or MONTH_FIRST for a statement's numeric dates, or None when not shown.
 
-    A missing year comes from ``reference`` (the statement date): months after the
-    statement's month belong to the year before. Without a reference it is not guessed.
+    One date like "25/06" or "06-25-2021" settles the order for every row, so "06/07"
+    on the same statement reads the same way. When both orders are shown (a misread)
+    nothing is decided.
+    """
+    day_first = month_first = False
+    for value in values:
+        text = "" if value is None else str(value).strip()
+        if match := _NUMERIC.match(text):
+            first, second = int(match[1]), int(match[3])
+            day_first |= first > 12 >= second
+            month_first |= second > 12 >= first
+    if day_first == month_first:
+        return None
+    return DAY_FIRST if day_first else MONTH_FIRST
+
+
+def _full_year(year: str | None) -> int | None:
+    if not year:
+        return None
+    number = int(year)
+    return number + 2000 if len(year) == 2 else number
+
+
+def parse_printed_date(value: Any, reference: date | None, order: str | None = None) -> date | None:
+    """A statement row date, in the common printed forms. Returns None for blank.
+
+    "12/03", "06-01-2021", "01.07.18", "2021/06/01", "OCT6", "Oct 6, 2025", "6-Oct-25",
+    "June 1st", "Mon, Jun 1". A missing year comes from ``reference`` (the statement date):
+    months after the statement's month belong to the year before. Without a reference it
+    is not guessed. ``order`` (see ``numeric_date_order``) says whether "06/07" is day or
+    month first; without it the order whose date falls in the statement's time is taken,
+    and month first when both or neither do.
     """
     text = "" if value is None else str(value).strip().upper()
     if not text:
@@ -156,9 +201,16 @@ def parse_printed_date(value: Any, reference: date | None) -> date | None:
         if parsed is None or reference is None:
             return parsed
         return _with_year(parsed.month, parsed.day, None, reference)
-    if match := _SLASH.match(text):
-        return _with_year(int(match[1]), int(match[2]), None, reference)
-    if match := _MONTH_DAY.match(text):
+    text = _WEEKDAY.sub("", text)
+    if match := _YEAR_MONTH_DAY.match(text):
+        return _with_year(int(match[2]), int(match[3]), int(match[1]), reference)
+    if match := _NUMERIC.match(text):
+        return _numeric(int(match[1]), int(match[3]), _full_year(match[4]), reference, order)
+    if (match := _COMPACT.match(text)) and order:
+        return _numeric(int(match[1]), int(match[2]), int(match[3]), reference, order)
+    if match := _YEAR_NAME_DAY.match(text):
+        year, name, day = match[1], match[2], match[3]
+    elif match := _MONTH_DAY.match(text):
         name, day, year = match[1], match[2], match[3]
     elif match := _DAY_MONTH.match(text):
         day, name, year = match[1], match[2], match[3]
@@ -167,7 +219,32 @@ def parse_printed_date(value: Any, reference: date | None) -> date | None:
     if name[:3] not in _MONTHS:
         raise ParseError("unreadable date")
     month = _MONTHS.index(name[:3]) + 1
-    return _with_year(month, int(day), int(year) if year else None, reference)
+    return _with_year(month, int(day), _full_year(year), reference)
+
+
+def _numeric(
+    first: int, second: int, year: int | None, reference: date | None, order: str | None
+) -> date:
+    """Two numbers that are a day and a month, in an order that may need deciding."""
+    if first > 12 and second > 12:
+        raise ParseError("not a real calendar date")
+    if first > 12 or (order == DAY_FIRST and second <= 12):
+        return _with_year(second, first, year, reference)
+    if second > 12 or order == MONTH_FIRST or first == second or reference is None:
+        return _with_year(first, second, year, reference)
+    # Both orders are possible: the one that falls in the statement's time, when only one
+    # does (from two months before the statement date to three days after); else month first.
+    fits = []
+    for month, day in ((first, second), (second, first)):
+        try:
+            when = _with_year(month, day, year, reference)
+        except ParseError:
+            continue
+        if -_AFTER_REFERENCE_DAYS <= (reference - when).days <= _BEFORE_REFERENCE_DAYS:
+            fits.append(when)
+    if len(fits) == 1:
+        return fits[0]
+    return _with_year(first, second, year, reference)
 
 
 def year_for(month: int, day: int, reference: date | None) -> date:
@@ -410,11 +487,12 @@ def _card_line(line_no: int, item: dict[str, Any]) -> LineRow:
             unreadable.add(missing)
             return None
 
+    order = item.get("date_order")
     line.date = read(
-        "trans_date", "Date", lambda v: parse_printed_date(v, reference), "Date is missing."
+        "trans_date", "Date", lambda v: parse_printed_date(v, reference, order), "Date is missing."
     )
     line.posting_date = read(
-        "posting_date", "Posting date", lambda v: parse_printed_date(v, reference)
+        "posting_date", "Posting date", lambda v: parse_printed_date(v, reference, order)
     )
     # Pre-tax and tax read from the PDF line win over the model's copy.
     pre_tax_key = "text_pre_tax" if item.get("text_pre_tax") else "pre_tax_amount"

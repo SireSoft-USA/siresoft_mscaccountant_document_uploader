@@ -18,7 +18,13 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
-from .parsing import ParseError, parse_iso_date, parse_printed_amount, parse_printed_date
+from .parsing import (
+    ParseError,
+    numeric_date_order,
+    parse_iso_date,
+    parse_printed_amount,
+    parse_printed_date,
+)
 
 ZERO = Decimal("0.00")
 CENT = Decimal("0.01")
@@ -310,8 +316,8 @@ def _header_date(value: str | None, text: str) -> str | None:
         return parsed.isoformat() if parsed else None
     except ParseError:
         pass
-    if match := re.fullmatch(r"(\d{1,2})/(\d{1,2})/(\d{4})", value.strip()):
-        a, b, year = (int(part) for part in match.groups())
+    if match := re.fullmatch(r"(\d{1,2})([/.-])(\d{1,2})\2(\d{4})", value.strip()):
+        a, b, year = int(match[1]), int(match[3]), int(match[4])
         day_first = a > 12 or "(DD/MM/YYYY)" in text
         if day_first or b > 12 or "(MM/DD/YYYY)" in text:
             month, day = (b, a) if day_first else (a, b)
@@ -721,9 +727,18 @@ def merge_pages(answers: Sequence[tuple[int, PrintedPage]], pages: Sequence[str]
         for seq, item in enumerate(answer.transactions)
     ]
     entries.sort(key=lambda entry: _model_amount(entry[2]) is None)
+    # "06-07-2021": one row like "06-25-2021" on the statement says which is the month.
+    date_order = numeric_date_order(
+        value for _, _, item in entries for value in (item.trans_date, item.posting_date)
+    )
     placed: dict[tuple[int, int], float] = {}
     for page, seq, item in entries:
-        row = {**item.model_dump(), "page": page, "date_reference": reference}
+        row = {
+            **item.model_dump(),
+            "page": page,
+            "date_reference": reference,
+            "date_order": date_order,
+        }
         dated = bool(item.trans_date or item.posting_date)
         if is_non_transaction(item.description or "", dated=dated):
             removed.append(row)

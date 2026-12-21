@@ -85,6 +85,58 @@ def test_row_dates_get_their_year_from_the_statement(text, reference, expected) 
     assert parse_printed_date(text, reference) == expected
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("06-14-2021", date(2021, 6, 14)),  # month first, shown by the 14
+        ("14-06-2021", date(2021, 6, 14)),  # day first, shown by the 14
+        ("14.06.2021", date(2021, 6, 14)),
+        ("14/06/21", date(2021, 6, 14)),
+        ("2021/06/14", date(2021, 6, 14)),
+        ("2021.6.14", date(2021, 6, 14)),
+        ("14-Jun-2021", date(2021, 6, 14)),
+        ("14 JUN 21", date(2021, 6, 14)),
+        ("Jun-14-2021", date(2021, 6, 14)),
+        ("June 14th, 2021", date(2021, 6, 14)),
+        ("Mon, Jun 14, 2021", date(2021, 6, 14)),
+        ("2021 Jun 14", date(2021, 6, 14)),
+        ("1Jul 2018", date(2018, 7, 1)),
+    ],
+)
+def test_printed_dates_in_common_forms(text, expected) -> None:
+    assert parse_printed_date(text, date(2021, 7, 1)) == expected
+
+
+def test_the_statement_says_which_number_is_the_month() -> None:
+    from document_intake.extraction.parsing import DAY_FIRST, MONTH_FIRST, numeric_date_order
+
+    us = ["06-01-2021", "06-07-2021", "06-14-2021", None]
+    assert numeric_date_order(us) == MONTH_FIRST
+    assert numeric_date_order(["01/07/2018", "30/06/2018"]) == DAY_FIRST
+    assert numeric_date_order(["06/07/2021", "Jun 3"]) is None
+    assert numeric_date_order(["13/06", "06/13"]) is None  # both shown: a misread
+    assert parse_printed_date("06-07-2021", None, MONTH_FIRST) == date(2021, 6, 7)
+    assert parse_printed_date("06-07-2021", None, DAY_FIRST) == date(2021, 7, 6)
+    assert parse_printed_date("06/07", date(2021, 7, 31), DAY_FIRST) == date(2021, 7, 6)
+
+
+def test_an_unclear_order_takes_the_date_in_the_statement_time() -> None:
+    # Statement dated Jul 1: "06-07-2021" is Jun 7, not Jul 6 (after the statement).
+    assert parse_printed_date("06-07-2021", date(2021, 7, 1)) == date(2021, 6, 7)
+    # Statement dated Jun 30: "05/06/2021" fits both ways (May 6, Jun 5): month first.
+    assert parse_printed_date("05/06/2021", date(2021, 6, 30)) == date(2021, 5, 6)
+    # Statement dated Jan 31: neither Feb 12 nor Dec 2 fits: month first.
+    assert parse_printed_date("02/12/2026", date(2026, 1, 31)) == date(2026, 2, 12)
+    # No statement date: month first, as before.
+    assert parse_printed_date("06/07/2021", None) == date(2021, 6, 7)
+
+
+@pytest.mark.parametrize("text", ["MAY2021", "32/01/2021", "13-13-2021", "06-01-2021x"])
+def test_dates_that_are_not_dates(text) -> None:
+    with pytest.raises(ParseError):
+        parse_printed_date(text, date(2021, 7, 1))
+
+
 @pytest.mark.parametrize("text", ["12/03", "13/45", "soon", "FOO 12"])
 def test_year_is_never_guessed(text) -> None:
     with pytest.raises(ParseError):
@@ -525,3 +577,23 @@ def test_a_chart_balance_printed_elsewhere_too_is_kept() -> None:
 def test_a_transaction_with_tax_columns_is_not_a_rate_chart_row() -> None:
     assert sp.rate_chart_amounts(["12/04 12/08 SUPER SHOP 13.26 1.72 $14.98"]) == set()
     assert sp.rate_chart_amounts(["Apr 7 Apr 8 SHOP 13.26 1.72 $14.98"]) == set()
+
+
+def test_card_rows_with_full_numeric_dates_are_read() -> None:
+    from document_intake.extraction.parsing import MONTH_FIRST
+
+    extra = {"date_reference": "2021-07-01", "date_order": MONTH_FIRST}
+    lines = build_lines(
+        "credit_card_statement",
+        {
+            "transactions": [
+                row("06-07-2021", "06-04-2021", "Blue Bottle Cofee", "$11.00", **extra),
+                row("06-14-2021", "06-11-2021", "Bill Payment - Electricity", "$900.65", **extra),
+            ]
+        },
+    )
+    assert [(line.date, line.posting_date) for line in lines] == [
+        (date(2021, 6, 7), date(2021, 6, 4)),
+        (date(2021, 6, 14), date(2021, 6, 11)),
+    ]
+    assert not [p for line in lines for p in line.problems if "Date" in p[1]]

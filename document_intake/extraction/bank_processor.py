@@ -28,7 +28,13 @@ from pydantic import BaseModel, ConfigDict
 
 from . import statement_processor as card
 from .bank_layout import DESCRIPTION_ONLY
-from .parsing import ParseError, parse_printed_amount, parse_printed_date, year_for
+from .parsing import (
+    ParseError,
+    numeric_date_order,
+    parse_printed_amount,
+    parse_printed_date,
+    year_for,
+)
 
 ZERO = Decimal("0.00")
 Direction = Literal["debit", "credit"]
@@ -532,26 +538,23 @@ def _account_in_table(pages: Sequence[str]) -> str | None:
     return None
 
 
-def to_date(value: str | None, reference: dt.date | None) -> dt.date | None:
-    """A printed date: "Jan03", "02 Jan", "Sep 29", "07/02/2023", "0102" (Scotia: MMDD),
-    "2026-01-03". A missing year comes from ``reference``. None when it cannot be read."""
+def to_date(
+    value: str | None, reference: dt.date | None, order: str | None = None
+) -> dt.date | None:
+    """A printed date: "Jan03", "02 Jan", "Sep 29", "07/02/2023", "06-01-2021", "0102"
+    (Scotia: MMDD), "2026-01-03". A missing year comes from ``reference``; ``order`` says
+    whether "07/02" is day or month first (see ``numeric_date_order``). None when it cannot
+    be read."""
     text = (value or "").strip()
     if not text:
         return None
-    if match := re.fullmatch(r"(\d{1,2})/(\d{1,2})/(\d{4})", text):
-        first, second, year = map(int, match.groups())
-        month, day = (second, first) if first > 12 else (first, second)
-        try:
-            return dt.date(year, month, day)
-        except ValueError:
-            return None
     if match := re.fullmatch(r"(\d{2})(\d{2})", text):
         try:
             return year_for(int(match[1]), int(match[2]), reference)
         except ParseError:
             return None
     try:
-        return parse_printed_date(text, reference)
+        return parse_printed_date(text, reference, order)
     except ParseError:
         return None
 
@@ -957,9 +960,11 @@ def build_data(
         first = next((a for a in statement.anchors if a.kind == "opening" and a.date), None)
         start = to_date(first.date, end) if first and first.position == 0 else None
     reference = end or start
+    # "06-07-2021": one row like "06-25-2021" on the statement says which is the month.
+    order = numeric_date_order(row.date for row in rows)
     transactions = []
     for row in rows:
-        when = to_date(row.date, reference)
+        when = to_date(row.date, reference, order)
         amount = None if row.amount is None else str(row.amount)
         transactions.append(
             {
