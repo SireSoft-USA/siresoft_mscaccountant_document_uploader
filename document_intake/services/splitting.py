@@ -18,7 +18,7 @@ from django.core.files.base import ContentFile
 from django.db import transaction
 
 from document_intake.conf import intake_settings
-from document_intake.extraction import page_split, sources
+from document_intake.extraction import page_split, sources, statement_split
 from document_intake.extraction import statement_processor as processor
 from document_intake.models import AuditAction, DocType, Document, DocumentStatus
 
@@ -27,18 +27,34 @@ from . import audit, lifecycle
 logger = logging.getLogger(__name__)
 
 SPLIT_TYPES = (DocType.RECEIPT, DocType.INVOICE)
+STATEMENT_TYPES = (DocType.BANK_STATEMENT, DocType.CREDIT_CARD_STATEMENT)
 
 
-def parts_of(document: Document, doc_type: str, page_text: str) -> list[list[int]]:
-    """The page groups when ``document`` should be split; [] when it is read as one."""
-    if not intake_settings.SPLIT_MULTI_DOCUMENT_PDFS:
-        return []
-    if doc_type not in SPLIT_TYPES or document.mime_type != "application/pdf":
-        return []
-    if document.split_from_id is not None:
-        return []  # already a part
+def parts_of(
+    document: Document, doc_type: str, page_text: str, scanned: bool = False
+) -> list[list[int]]:
+    """The page groups when ``document`` should be split; [] when it is read as one.
+
+    ``scanned``: the page text was read by OCR (statements then need two signs of a new
+    statement, ``statement_split``)."""
+    if document.mime_type != "application/pdf" or document.split_from_id is not None:
+        return []  # not a PDF, or already a part
     pages = processor.split_pages(page_text)
     if len(pages) < 2:
+        return []
+    if doc_type in STATEMENT_TYPES:
+        if not intake_settings.SPLIT_STATEMENTS:
+            return []
+        card = doc_type == DocType.CREDIT_CARD_STATEMENT
+        groups = statement_split.statement_groups(pages, card=card, scanned=scanned)
+        if len(groups) > 1:
+            logger.info(
+                "statements found in one file",
+                extra={"document_id": str(document.id), "statements": len(groups)},
+            )
+            return groups
+        return []
+    if not intake_settings.SPLIT_MULTI_DOCUMENT_PDFS or doc_type not in SPLIT_TYPES:
         return []
     if str(intake_settings.SPLIT_BY) == "page":
         # Every page a document of its own (SPLIT_BY="invoice" keeps an invoice's pages

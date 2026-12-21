@@ -235,6 +235,10 @@ for _key, _var in (
     ("SAME_VALUE_OPPOSITE_SIDES", "INTAKE_SAME_VALUE_OPPOSITE_SIDES"),
     # One PDF holding several invoices or receipts becomes one document per invoice.
     ("SPLIT_MULTI_DOCUMENT_PDFS", "INTAKE_SPLIT_MULTI_DOCUMENT_PDFS"),
+    # One PDF holding several bank or card statements becomes one document per statement.
+    ("SPLIT_STATEMENTS", "INTAKE_SPLIT_STATEMENTS"),
+    # Scans with an earlier OCR's hidden text are read again from the image.
+    ("IGNORE_HIDDEN_TEXT_LAYER", "INTAKE_IGNORE_HIDDEN_TEXT_LAYER"),
 ):
     if env.str(_var, default=""):
         DOCUMENT_INTAKE[_key] = env.bool(_var)

@@ -343,9 +343,9 @@ def _extract(
         detected = _check_type(provider, prepared, doc_type)
 
     # Several invoices or receipts in one PDF: each becomes its own document, read alone.
-    parts = splitting.parts_of(document, doc_type, every_page)
+    scanned = prepared.method == ExtractionMethod.VISION_OCR
+    parts = splitting.parts_of(document, doc_type, every_page, scanned=scanned)
     if parts:
-        scanned = prepared.method == ExtractionMethod.VISION_OCR
         splitting.split_document(document, data, parts, detected, every_page if scanned else "")
         return None
 

@@ -37,6 +37,9 @@ def readable_chars(text: str) -> int:
 class PdfText:
     page_count: int
     pages: tuple[str, ...]
+    # Per page: the text is a hidden layer an OCR tool put behind a scanned image
+    # (``hidden_text_layer``), not text the PDF was made with.
+    hidden_pages: tuple[bool, ...] = ()
 
     @property
     def text(self) -> str:
@@ -50,8 +53,61 @@ class PdfText:
         """
         if not self.page_count:
             return False
+        if intake_settings.IGNORE_HIDDEN_TEXT_LAYER and self.hidden_text_layer():
+            return False
         chars = sum(readable_chars(page) for page in self.pages)
         return bool(chars / self.page_count >= intake_settings.MIN_TEXT_CHARS_PER_PAGE)
+
+    def hidden_text_layer(self) -> bool:
+        """At least half the pages are scans whose only text is an earlier OCR's hidden
+        layer (iLovePDF, ocrmypdf, Acrobat "searchable PDF"). That reading has its own
+        mistakes ("$751.69" as "S§751.69"), so the pages are read again from the image."""
+        return bool(self.page_count and sum(self.hidden_pages) * 2 >= self.page_count)
+
+
+# Tesseract's font for the invisible text it lays over a scan (used by ocrmypdf, iLovePDF
+# and other tools built on it).
+_GLYPHLESS = "glyphless"
+# Text render mode 3: drawn with neither fill nor stroke, i.e. invisible.
+_INVISIBLE_TEXT = re.compile(rb"(?<![\w.])3\s+Tr\b")
+# A page image this large (share of the page area) makes the page a scan.
+_SCAN_IMAGE_SHARE = 0.85
+
+
+def hidden_text_layer(page: Any) -> bool:
+    """True when ``page`` (pdfplumber) is a scanned image with OCR text hidden behind it.
+
+    Seen: an iLovePDF "searchable PDF" whose text said "S§751.69" for $751.69. Either the
+    text uses Tesseract's GlyphLessFont, or the page is one large image and its text is
+    drawn invisibly (render mode 3). A digital PDF with a background picture draws its text
+    visibly, so it is not caught by the second test."""
+    chars = page.chars
+    if not chars:
+        return False
+    if any(_GLYPHLESS in str(char.get("fontname", "")).lower() for char in chars):
+        return True
+    area = float(page.width) * float(page.height)
+    if area <= 0 or not any(
+        (float(image["x1"]) - float(image["x0"])) * (float(image["bottom"]) - float(image["top"]))
+        >= _SCAN_IMAGE_SHARE * area
+        for image in page.images
+    ):
+        return False
+    return _draws_invisible_text(page)
+
+
+def _draws_invisible_text(page: Any) -> bool:
+    try:
+        from pdfminer.pdftypes import resolve1
+
+        streams = page.page_obj.contents or []
+        return any(
+            _INVISIBLE_TEXT.search(resolve1(stream).get_data())
+            for stream in streams
+            if stream is not None
+        )
+    except Exception:  # an unusual content stream: keep the text layer
+        return False
 
 
 def _format_tables(tables: list[list[list[str | None]]]) -> str:
@@ -93,16 +149,21 @@ def read_pdf_text(fp: io.BytesIO) -> PdfText:
                     f"The PDF has {page_count} pages; the limit is {intake_settings.MAX_PAGES}."
                 )
             pages = []
+            hidden = []
             for page in pdf.pages:
                 text = _layout_text(page)
                 tables = _format_tables(page.extract_tables())
                 pages.append(f"{text}\n\n[Tables]\n{tables}" if tables else text)
+                hidden.append(hidden_text_layer(page))
     except DocumentTooLarge:
         raise
     except Exception as exc:
         # pdfminer raises a variety of types for encrypted / corrupt files.
         raise ExtractionError("The PDF is encrypted or cannot be read.") from exc
-    return PdfText(page_count=page_count, pages=tuple(pages))
+    result = PdfText(page_count=page_count, pages=tuple(pages), hidden_pages=tuple(hidden))
+    if result.hidden_text_layer():
+        logger.info("hidden OCR text layer found", extra={"pages": sum(hidden)})
+    return result
 
 
 CHAR_KEYS = ("text", "x0", "x1", "top", "bottom")

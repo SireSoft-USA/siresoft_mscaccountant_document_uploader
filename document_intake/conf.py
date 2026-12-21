@@ -150,6 +150,14 @@ DEFAULTS: dict[str, Any] = {
     # much faster, but OCR misreadings reach the model unseen. A page whose OCR text is
     # shorter than MIN_TEXT_CHARS_PER_PAGE is still sent as an image.
     "SCAN_INPUT": "image",
+    # A scan with an earlier OCR's text hidden behind the image (iLovePDF, ocrmypdf, Acrobat
+    # "searchable PDF") is read as a scan: its hidden text is ignored and the page image is
+    # read by our OCR. False: that hidden text is used like a digital PDF's.
+    "IGNORE_HIDDEN_TEXT_LAYER": True,
+    # A bank or card statement PDF holding several statements is split into one document
+    # per statement, only where the bank, the account number or the statement period
+    # changes (document_intake/extraction/statement_split.py).
+    "SPLIT_STATEMENTS": True,
     # oneDNN (MKL-DNN) speeds Paddle up on Intel CPUs, but some Paddle 3 builds fail with it
     # ("ConvertPirAttribute2RuntimeAttribute not support"). Off unless turned on.
     "PADDLE_OCR_MKLDNN": False,

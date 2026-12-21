@@ -40,6 +40,38 @@ and the model's pages) and `structured_data["differences"]` lists, per page, row
 amounts found by only one of them. Nothing is overwritten silently. Logs carry codes, page
 numbers and counts, never statement content.
 
+## Several statements in one PDF
+
+Before any model call, code reads each page's header (`extraction/statement_split.py`):
+the bank ("<Name> Bank", "Bank of <Name>" or a known name such as RBC, TD, Amex), the
+account number after its label (last four digits) and the statement period's end date (or
+the statement date). A page starts a new statement only when:
+
+- one of those values differs from the statement so far, and
+- the page looks like the start of a statement: it says "page 1", or it prints at least two
+  of the three values (a notice naming the bank on page 7 does not count), and
+- on a scan (OCR text) there are two signs: two changed values, or one and "page 1".
+
+Never split: a credit card statement with several card numbers (a different card number
+alone is ignored for card statements), a bank statement listing several accounts (a
+different account number alone splits only on a "page 1"), and pages that print none of the
+three (transactions only, balance forward, summary, rewards, terms, blank pages): they stay
+with the statement before them. A page that matches an earlier statement goes back to it,
+and a statement's pages are put in printed order when each says "page n of N".
+
+Each statement becomes a document of its own (status `split` on the file, as for invoices),
+read and checked on its own. `INTAKE_SPLIT_STATEMENTS=false` turns this off. Checked on 13
+real single statements (BMO, CIBC, TD, Scotia, Amex; up to 31 pages): none was split.
+
+## Hidden OCR text in scans
+
+A scan saved as a "searchable PDF" (iLovePDF, ocrmypdf, Acrobat) carries an earlier OCR's
+text behind the image, with its own misreadings ("$751.69" as "S§751.69"). A page counts as
+such a scan when its text uses Tesseract's GlyphLessFont, or when one image covers the page
+and the text is drawn invisibly. When at least half the pages are like that, the file is
+read as a scan: the hidden text is ignored and our OCR reads the images
+(`INTAKE_IGNORE_HIDDEN_TEXT_LAYER=false` keeps the old behaviour).
+
 ## Quality statuses
 
 Measured, not estimated:
