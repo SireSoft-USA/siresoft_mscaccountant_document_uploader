@@ -158,6 +158,10 @@ DEFAULTS: dict[str, Any] = {
     # per statement, only where the bank, the account number or the statement period
     # changes (document_intake/extraction/statement_split.py).
     "SPLIT_STATEMENTS": True,
+    # ... and also where the printed page numbers start again ("Page 1 of 22" after "Page 5
+    # of 5") on a page that looks like a statement's first page, even when bank, account and
+    # period are printed in a form the code does not read.
+    "SPLIT_ON_PAGE_RESTART": True,
     # oneDNN (MKL-DNN) speeds Paddle up on Intel CPUs, but some Paddle 3 builds fail with it
     # ("ConvertPirAttribute2RuntimeAttribute not support"). Off unless turned on.
     "PADDLE_OCR_MKLDNN": False,

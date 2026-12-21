@@ -237,6 +237,8 @@ for _key, _var in (
     ("SPLIT_MULTI_DOCUMENT_PDFS", "INTAKE_SPLIT_MULTI_DOCUMENT_PDFS"),
     # One PDF holding several bank or card statements becomes one document per statement.
     ("SPLIT_STATEMENTS", "INTAKE_SPLIT_STATEMENTS"),
+    # ... also where the printed page numbers start again at 1.
+    ("SPLIT_ON_PAGE_RESTART", "INTAKE_SPLIT_ON_PAGE_RESTART"),
     # Scans with an earlier OCR's hidden text are read again from the image.
     ("IGNORE_HIDDEN_TEXT_LAYER", "INTAKE_IGNORE_HIDDEN_TEXT_LAYER"),
 ):

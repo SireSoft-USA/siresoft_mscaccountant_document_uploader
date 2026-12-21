@@ -34,6 +34,7 @@ from document_intake.extraction import (
     quality,
     schemas,
     sources,
+    statement_split,
     type_evidence,
 )
 from document_intake.extraction import statement_processor as processor
@@ -392,6 +393,13 @@ def _extract(
                 prepared.checking_text,
                 digital=prepared.method == ExtractionMethod.PDF_TEXT,
             )
+    if doc_type in splitting.STATEMENT_TYPES:
+        # Read as one statement, but the printed page numbers start again: a reviewer checks.
+        restarts = statement_split.restarted_pages(
+            processor.split_pages(every_page), card=doc_type == DocType.CREDIT_CARD_STATEMENT
+        )
+        if restarts:
+            extracted["page_numbering_restarts"] = restarts
     duration_ms = int((time.monotonic() - started) * 1000)
 
     return _store(

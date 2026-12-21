@@ -59,6 +59,16 @@ three (transactions only, balance forward, summary, rewards, terms, blank pages)
 with the statement before them. A page that matches an earlier statement goes back to it,
 and a statement's pages are put in printed order when each says "page n of N".
 
+Printed page numbers are a sign of their own: "Page 1 of N" after the last page of the
+statement before it ("Page 5 of 5"), or with a different N, starts a new statement even when
+bank, account and period are printed in a form the code does not read, but only on a page
+with words of a statement's first page (opening or previous balance, statement date or
+period, account summary, "... statement"). A section of cheque images or terms numbered from
+1 stays with its statement (`INTAKE_SPLIT_ON_PAGE_RESTART=false` turns this sign off).
+
+A statement read as one whose printed numbering starts again at 1 gets a warning on the
+review page ("this file may hold more than one statement"), so a reviewer checks it.
+
 Each statement becomes a document of its own (status `split` on the file, as for invoices),
 read and checked on its own. `INTAKE_SPLIT_STATEMENTS=false` turns this off. Checked on 13
 real single statements (BMO, CIBC, TD, Scotia, Amex; up to 31 pages): none was split.

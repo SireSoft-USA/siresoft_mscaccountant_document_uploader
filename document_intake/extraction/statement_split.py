@@ -16,6 +16,13 @@ the start of a statement ("page 1", or at least two of the three printed). Kept 
 - pages that show none of the three (transactions only, "balance forward", summary,
   rewards, terms, blank pages): they stay with the statement they follow.
 
+Printed page numbers are a sign of their own (``SPLIT_ON_PAGE_RESTART``): "Page 1 of N"
+after the last page of the statement before it ("Page 5 of 5"), or with a different N,
+starts a new statement even when bank, account and period are printed in a form not read
+here, but only on a page that looks like a statement's first page (an opening or previous
+balance, a statement title, a summary): a section of cheque images or terms numbered from 1
+stays with its statement.
+
 Scans are read by OCR, which can misread a digit or a name: there two signs are needed
 (two of the three values, or one value and "page 1"). A page that matches an earlier
 statement goes back to it (statements interleaved), and a statement's pages are put in
@@ -27,6 +34,8 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+
+from document_intake.conf import intake_settings
 
 from . import bank_processor
 
@@ -61,8 +70,10 @@ _DATE_WITH_YEAR = (
 _DATE = rf"(?:{_DATE_WITH_YEAR}|{_MONTH}\s+\d{{1,2}}|\d{{1,2}}\s*{_MONTH})"
 _RANGE = re.compile(rf"({_DATE})\s*(?:-|\u2013|\u2014|to|through|thru)\s*({_DATE_WITH_YEAR})", re.I)
 # "Statement Date (MM/DD/YYYY): 01/03/2026" (BMO): a format note may sit after the label.
+# "For the period ending January 31, 2023" (BMO business banking).
 _STATEMENT_DATE = re.compile(
-    rf"statement\s+(?:date|ending|end\s+date)\s*(?:\([^)\n]{{0,20}}\))?\s*:?\s*"
+    r"(?:statement\s+(?:date|ending|end\s+date)|period\s+end(?:ing|ed|s)?(?:\s+on)?)"
+    rf"\s*(?:\([^)\n]{{0,20}}\))?\s*:?\s*"
     rf"({_DATE_WITH_YEAR})",
     re.I,
 )
@@ -72,6 +83,14 @@ _NUMBER_LABEL = re.compile(r"(?:account|card)\s*(?:number|no\.?|#)\s*:?\s*#?[ \t
 _NUMBER_GROUP = re.compile(r"[\dX*\u2022]{2,19}", re.I)
 _PAGE_OF = re.compile(r"\bpage\s*(?:no\.?\s*:?\s*)?(\d{1,3})\s*(?:of|/)\s*(\d{1,3})\b", re.I)
 _AMOUNT = re.compile(r"\d\.\d{2}\b")
+# Words on a statement's first page (not on cheque images, terms or a blank page).
+_STATEMENT_START = re.compile(
+    r"\b(?:opening\s+balance|previous\s+(?:statement\s+)?balance|balance\s+(?:forward|brought)"
+    r"|statement\s+(?:date|period|of\s+account)|account\s+(?:statement|summary)"
+    r"|summary\s+of\s+(?:account|your\s+account)|your\s+account\s+at\s+a\s+glance"
+    r"|(?:card|account|banking)\s+statement)\b",
+    re.I,
+)
 
 # "<Name> Bank" / "Bank of <Name>": capitalised words next to "Bank".
 _NAME_BANK = re.compile(r"\b((?:[A-Z][\w&'.-]*\s+){0,2}[A-Z][\w&'.-]*)\s+Bank\b")
@@ -127,9 +146,11 @@ class _Statement:
     bank: str | None = None
     account: str | None = None
     period: str | None = None
+    page_of: tuple[int, int] | None = None  # the last printed "page n of N" taken
 
     def take(self, number: int, page: PageIdentity) -> None:
         self.pages.append(number)
+        self.page_of = page.page_of or self.page_of
         self.bank = self.bank or page.bank
         self.account = self.account or page.account
         self.period = self.period or page.period
@@ -265,7 +286,7 @@ def statement_groups(
     current: _Statement | None = None
     for number, text in enumerate(pages, 1):
         page = identity(text)
-        if current is None:
+        if current is None or _numbering_restarts(current, page, text, card=card):
             current = _Statement()
             current.take(number, page)
             statements.append(current)
@@ -296,6 +317,40 @@ def _starts_new(current: _Statement, page: PageIdentity, *, card: bool, scanned:
         return False  # one statement listing several accounts
     signs = len(changed) + (1 if first_page else 0)
     return signs >= (2 if scanned else 1)
+
+
+def numbering_restarts(previous: tuple[int, int] | None, page: tuple[int, int] | None) -> bool:
+    """ "Page 1 of N" after the last page of the numbering before it, or with another N."""
+    if previous is None or page is None or page[0] != 1:
+        return False
+    return previous[0] == previous[1] or page[1] != previous[1]
+
+
+def _numbering_restarts(current: _Statement, page: PageIdentity, text: str, *, card: bool) -> bool:
+    if not intake_settings.SPLIT_ON_PAGE_RESTART:
+        return False
+    return _restarts(current, page, card=card) and bool(_STATEMENT_START.search(text))
+
+
+def _restarts(current: _Statement, page: PageIdentity, *, card: bool) -> bool:
+    """The numbering starts again on a page that does not print this statement's bank,
+    account or period: a supplementary card's own "Page 1 of 1", or pages scanned in
+    reverse order, print the same bank or period and stay."""
+    return numbering_restarts(current.page_of, page.page_of) and not current.same(page, card=card)
+
+
+def restarted_pages(pages: Sequence[str], *, card: bool = False) -> list[int]:
+    """Page numbers (from 1) where the printed numbering starts again at 1: a file read as
+    one statement that has these may hold more than one."""
+    found = []
+    current = _Statement()
+    for number, text in enumerate(pages, 1):
+        page = identity(text)
+        if number > 1 and _restarts(current, page, card=card):
+            found.append(number)
+            current = _Statement()
+        current.take(number, page)
+    return found
 
 
 def _in_printed_order(numbers: list[int], pages: Sequence[str]) -> list[int]:

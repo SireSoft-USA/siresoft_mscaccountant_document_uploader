@@ -280,6 +280,25 @@ def pages_not_read(data: Mapping[str, Any]) -> list[Issue]:
     ]
 
 
+def page_numbering_restarts(data: Mapping[str, Any]) -> list[Issue]:
+    """A statement read as one whose printed page numbers start again at 1 (extraction
+    ``page_numbering_restarts``): the file may hold more than one statement."""
+    restarts = data.get("page_numbering_restarts") or []
+    if not restarts:
+        return []
+    pages = ", ".join(str(page) for page in restarts)
+    word = "page" if len(restarts) == 1 else "pages"
+    return [
+        Issue(
+            "page_numbering_restarts",
+            Sev.WARNING,
+            f"The printed page numbers start again at 1 on {word} {pages} of this file: it "
+            "may hold more than one statement. Check; if it does, upload each statement as "
+            "a file of its own.",
+        )
+    ]
+
+
 # Receipts and invoices are told apart loosely, by the model and by people alike: either is
 # a bill, so one taken for the other is not worth a warning.
 _KIND: dict[str, str] = {DocType.RECEIPT: "bill", DocType.INVOICE: "bill"}
@@ -338,6 +357,7 @@ def validate_result(result: ExtractionResult) -> list[ValidationIssue]:
         found += amounts_not_in_text(result.raw_text, field_rows, fields)
         found += subtotal_set_aside(result.structured_data, fields)
     found += pages_not_read(result.structured_data or {})
+    found += page_numbering_restarts(result.structured_data or {})
     found += doc_type_mismatch(result.document)
     if doc_type == DocType.BANK_STATEMENT:
         found += bank_totals(result.structured_data, lines)

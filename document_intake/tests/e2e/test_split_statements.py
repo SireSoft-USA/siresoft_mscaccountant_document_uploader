@@ -382,3 +382,98 @@ def test_two_card_statements_without_bank_names_split_on_the_period() -> None:
 )
 def test_account_last_four(text, last4) -> None:
     assert ss.identity(text).account == last4
+
+
+OAK_BUSINESS_FIRST = """Page 1 of 3
+Your branch address:
+1 MAIN ST
+Business Banking
+A COMPANY INC.
+Business Banking statement
+For the period ending January 31, 2023
+Summary of account
+Dec 31 Opening balance -100.00"""
+
+OAK_BUSINESS_LATER = """Page 2 of 3
+Business Banking statement
+A COMPANY INC. Business Banking
+For the period ending January 31, 2023
+Cheque #316 620.01"""
+
+
+def test_period_ending_is_read_and_splits_a_bank_statement_after_cards() -> None:
+    assert ss.identity(OAK_BUSINESS_FIRST).period == "01-31-2023"
+    pages = [
+        MAPLE_FIRST,
+        MAPLE_SECOND,
+        CEDAR_FIRST,
+        CEDAR_LAST,
+        OAK_BUSINESS_FIRST,
+        OAK_BUSINESS_LATER,
+        "Page 3 of 3\nCheque #317 282.50",
+    ]
+    for card in (False, True):
+        assert groups(pages, card=card) == [[1, 2], [3, 4], [5, 6, 7]]
+
+
+# ------------------------------------------- printed page numbers starting again at 1
+
+
+def plain_page(page: str, words: str = "Date Description Amount") -> str:
+    """A page whose bank, account and period are printed in a form not read here."""
+    return f"{words}\nJan 03 Deposit 100.00 1,100.00\n{page}"
+
+
+def test_page_numbers_starting_again_split_unread_statements() -> None:
+    pages = [
+        plain_page("Page 1 of 2", "Opening balance 1,000.00"),
+        plain_page("Page 2 of 2"),
+        plain_page("Page 1 of 3", "Previous balance 50.00"),
+        plain_page("Page 2 of 3"),
+        plain_page("Page 3 of 3"),
+        plain_page("Page 1 of 1", "Business Banking statement"),
+    ]
+    assert groups(pages) == [[1, 2], [3, 4, 5], [6]]
+    assert groups(pages, card=True, scanned=True) == [[1, 2], [3, 4, 5], [6]]
+    assert ss.restarted_pages(pages) == [3, 6]
+
+
+def test_a_section_numbered_from_one_without_statement_words_stays() -> None:
+    # Cheque images after the statement, numbered on their own.
+    cheques = "ISN: 4315474208\nCheque #316 620.01"
+    pages = [
+        plain_page("Page 1 of 2", "Opening balance 1,000.00"),
+        plain_page("Page 2 of 2"),
+        f"{cheques}\nPage 1 of 2",
+        f"{cheques}\nPage 2 of 2",
+    ]
+    assert groups(pages) == [[1, 2, 3, 4]]
+    assert ss.restarted_pages(pages) == [3]  # the reviewer is warned instead
+
+
+def test_page_one_in_the_middle_of_a_numbering_does_not_split() -> None:
+    pages = [
+        plain_page("Page 1 of 3", "Opening balance 1,000.00"),
+        plain_page("Page 1 of 3", "Opening balance 1,000.00"),  # a repeated page
+        plain_page("Page 3 of 3"),
+    ]
+    assert groups(pages) == [[1, 2, 3]]
+    assert ss.restarted_pages(pages) == []
+
+
+def test_page_numbers_are_not_a_sign_when_turned_off(settings) -> None:
+    settings.DOCUMENT_INTAKE = {**settings.DOCUMENT_INTAKE, "SPLIT_ON_PAGE_RESTART": False}
+    pages = [
+        plain_page("Page 1 of 1", "Opening balance 1,000.00"),
+        plain_page("Page 1 of 1", "Previous balance 50.00"),
+    ]
+    assert groups(pages) == [[1, 2]]
+
+
+def test_the_reviewer_is_warned_when_numbering_starts_again() -> None:
+    from document_intake.services.validation import page_numbering_restarts
+
+    assert page_numbering_restarts({}) == []
+    [issue] = page_numbering_restarts({"page_numbering_restarts": [3, 6]})
+    assert issue.rule_code == "page_numbering_restarts"
+    assert "pages 3, 6" in issue.message
