@@ -60,9 +60,16 @@ _DATE_WITH_YEAR = (
 )
 _DATE = rf"(?:{_DATE_WITH_YEAR}|{_MONTH}\s+\d{{1,2}}|\d{{1,2}}\s*{_MONTH})"
 _RANGE = re.compile(rf"({_DATE})\s*(?:-|\u2013|\u2014|to|through|thru)\s*({_DATE_WITH_YEAR})", re.I)
+# "Statement Date (MM/DD/YYYY): 01/03/2026" (BMO): a format note may sit after the label.
 _STATEMENT_DATE = re.compile(
-    rf"statement\s+(?:date|ending|end\s+date)\s*:?\s*({_DATE_WITH_YEAR})", re.I
+    rf"statement\s+(?:date|ending|end\s+date)\s*(?:\([^)\n]{{0,20}}\))?\s*:?\s*"
+    rf"({_DATE_WITH_YEAR})",
+    re.I,
 )
+# "Account number: 4500 XXXX XXXX 7104", "Card Number: xxxx-xxxx-xxxx-6915": a number that
+# may be masked; its last group is the last four digits.
+_NUMBER_LABEL = re.compile(r"(?:account|card)\s*(?:number|no\.?|#)\s*:?\s*#?[ \t]*", re.I)
+_NUMBER_GROUP = re.compile(r"[\dX*\u2022]{2,19}", re.I)
 _PAGE_OF = re.compile(r"\bpage\s*(?:no\.?\s*:?\s*)?(\d{1,3})\s*(?:of|/)\s*(\d{1,3})\b", re.I)
 _AMOUNT = re.compile(r"\d\.\d{2}\b")
 
@@ -158,7 +165,8 @@ def header(page: str) -> list[str]:
 def identity(page: str) -> PageIdentity:
     lines = header(page)
     text = "\n".join(lines)
-    page_of = _PAGE_OF.search(text)
+    # "Page 1 of 4" is often printed at the foot of the page (CIBC, BMO).
+    page_of = _PAGE_OF.search(text) or _PAGE_OF.search(page)
     return PageIdentity(
         bank=bank_name(lines),
         account=_account(text),
@@ -193,13 +201,41 @@ def _plain(name: str) -> str:
 
 
 def _account(text: str) -> str | None:
-    """The last four digits of the number after an "Account number" label (also when a
-    narrow box cut it over two lines); numbers without the label are not taken."""
+    """The last four digits of the number after an "Account number" or "Card number" label
+    (also masked, and also when a narrow box cut it over two lines); numbers without the
+    label are not taken."""
     number = bank_processor._account_over_two_lines([text])
     if number is None:
-        match = bank_processor._ACCOUNT.search(bank_processor._ISO_DATE.sub(" ", text))
-        number = re.sub(r"\D", "", match[1]) if match else None
+        number = _labelled_number(bank_processor._ISO_DATE.sub(" ", text))
     return number[-4:] if number and len(number) >= 4 else None
+
+
+def _labelled_number(text: str) -> str | None:
+    """The digits of the labelled number's last group: "4500 XXXX\nXXXX 7104" -> "7104"
+    (a masked number cut over two lines goes on to the next line), "06 3167 10781391" ->
+    "10781391". None when the number ends masked or is not there."""
+    for label in _NUMBER_LABEL.finditer(text):
+        rest = text[label.end() :]
+        groups: list[str] = []
+        for line in rest.split("\n", 2)[:2]:
+            words = line.strip().replace("-", " ").split()
+            taken = []
+            for word in words:
+                if not _NUMBER_GROUP.fullmatch(word):
+                    break
+                taken.append(word)
+            if groups and not taken:
+                break
+            groups.extend(taken)
+            # Only a number that so far ends masked ("4500 XXXX") goes on below.
+            if not groups or re.search(r"\d", groups[-1]):
+                break
+        if not groups or not any(re.search(r"\d", group) for group in groups):
+            continue
+        last = re.sub(r"\D", "", groups[-1])
+        if len(last) >= 4:
+            return last
+    return None
 
 
 def period_end(text: str) -> str | None:

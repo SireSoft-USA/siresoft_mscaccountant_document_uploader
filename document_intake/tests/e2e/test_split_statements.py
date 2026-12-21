@@ -318,3 +318,67 @@ def test_a_later_page_naming_the_bank_in_a_notice_is_not_a_new_statement() -> No
 
 def test_one_bank_under_two_names_is_one_bank() -> None:
     assert ss.bank_name(["Amex Bank of Canada"]) == ss.bank_name(["American Express"])
+
+
+# --------------------------------------------- two card statements from different banks
+
+MAPLE_FIRST = """Maple Rewards Visa Card
+Previous balance $400.00
+Account number
+4500 XXXX XXXX 7104
+Statement Date
+January 27, 2025
+January statement period
+December 28, 2024 to January 27, 2025
+Total balance $380.00
+Please turn over - Transactions begin on page 2 Page 1 of 2"""
+
+MAPLE_SECOND = """Page 2 of 2
+Transactions from December 28, 2024 to January 27, 2025
+Prepared for: A CLIENT Account number: 4500 XXXX
+XXXX 7104
+Jan 14 Jan 16 PAYMENT THANK YOU 400.00
+Jan 15 Jan 16 Coffee House 4.50"""
+
+CEDAR_FIRST = """TOTAL CREDITS xxxx-xxxx-xxxx-6915 $ -50.00
+Statement
+Account Name: A COMPANY Card Number: xxxx-xxxx-xxxx-6915
+Statement Date (MM/DD/YYYY): 01/03/2026 Currency: CANADIAN DOLLAR
+Previous Balance: $ 50.00
+Card Number xxxx-xxxx-xxxx-3664 A HOLDER
+12/04 12/08 Grocery Mart $ 14.98
+Page 1 of 2"""
+
+CEDAR_LAST = """CUSTOMER SERVICE:
+Cedar Card Services
+Telephone Inquiries: 1-800-000-0000
+Page 2 of 2"""
+
+
+def test_masked_numbers_and_foot_page_numbers_are_read() -> None:
+    assert ss.identity(MAPLE_FIRST) == ss.PageIdentity(None, "7104", "01-27-2025", (1, 2))
+    assert ss.identity(MAPLE_SECOND).account == "7104"  # cut over two lines
+    cedar = ss.identity(CEDAR_FIRST)
+    assert (cedar.account, cedar.period, cedar.page_of) == ("6915", "01-03-2026", (1, 2))
+
+
+def test_two_card_statements_without_bank_names_split_on_the_period() -> None:
+    pages = [MAPLE_FIRST, MAPLE_SECOND, CEDAR_FIRST, CEDAR_LAST]
+    assert groups(pages, card=True) == [[1, 2], [3, 4]]
+    assert groups(pages, card=True, scanned=True) == [[1, 2], [3, 4]]
+
+
+@pytest.mark.parametrize(
+    ("text", "last4"),
+    [
+        ("Account number: 4500 XXXX XXXX 7104", "7104"),
+        ("Card Number: xxxx-xxxx-xxxx-6915", "6915"),
+        ("Account Number 06 3167 10781391", "1391"),
+        ("Account Number: 5111-1111-1111-1111", "1111"),
+        ("Account number: 4500 XXXX\nXXXX 7104", "7104"),
+        ("Account number: 4500 XXXX XXXX XXXX", None),  # ends masked: not known
+        ("Account number: see below", None),
+    ],
+)
+def test_account_last_four(text, last4) -> None:
+    assert ss.identity(text).account == last4
