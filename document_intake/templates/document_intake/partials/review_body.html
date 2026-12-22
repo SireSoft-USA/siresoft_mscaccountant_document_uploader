@@ -66,7 +66,10 @@
         <tbody>
           {% for line in lines %}
           <tr id="line-{{ line.line_no }}" class="{% if line.excluded_by_operator %}is-excluded{% elif line.status != 'ok' %}is-{{ line.status }}{% endif %}">
-            <td class="lines__no">{{ line.line_no }}</td>
+            <td class="lines__no"><button class="lines__goto" type="button" title="Show on page {{ line.page|default:1 }}"
+                    aria-label="Line {{ line.line_no }}: show it on the original page"
+                    hx-get="{% url 'document_intake:viewer' document.pk %}?page={{ line.page|default:1 }}&amp;line={{ line.pk }}"
+                    hx-target="#viewer" hx-swap="outerHTML">{{ line.line_no }}</button></td>
             {% for cell in line.cells %}
             <td>
               {# The input's name is the column ("debit", "date"...), so only that column is sent and saved. #}
@@ -74,6 +77,7 @@
                      id="cell-{{ line.pk }}-{{ cell.key }}" name="{{ cell.key }}" value="{{ cell.value|plain }}"
                      autocomplete="off" aria-label="Line {{ line.line_no }} {{ cell.label }}"
                      {% if cell.kind == "date" %}placeholder="YYYY-MM-DD"{% elif cell.kind == "money" %}inputmode="decimal"{% endif %}
+                     {% if cell.hint %}title="{{ cell.hint }}"{% endif %}
                      {% if editable %}hx-post="{% url 'document_intake:edit-line' document.pk line.pk %}" hx-trigger="change"{% else %}disabled{% endif %}>
             </td>
             {% endfor %}
@@ -169,6 +173,22 @@
       </table>
     </div>
     {% if journal.note %}<p class="field__hint journal__note">{{ journal.note }}</p>{% endif %}
+    {% with payment=journal.payment %}{% if payment %}
+    <h3 class="journal__title">{{ payment.description }}</h3>
+    <div class="table-wrap">
+      <table class="data-table journal" aria-label="{{ payment.description }}">
+        <thead><tr><th scope="col">Account</th><th scope="col" class="num">Debit</th><th scope="col" class="num">Credit</th></tr></thead>
+        <tbody>
+          {% for p in payment.postings %}
+          <tr><td>{{ p.account }}{% if p.memo %} <span class="field__hint">({{ p.memo }})</span>{% endif %}</td>
+            <td class="num">{% if p.debit is not None %}{{ p.debit|money }}{% endif %}</td>
+            <td class="num">{% if p.credit is not None %}{{ p.credit|money }}{% endif %}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <p class="field__hint journal__note">{{ payment.note }}</p>
+    {% endif %}{% endwith %}
   </section>
   {% endif %}
   {% endif %}

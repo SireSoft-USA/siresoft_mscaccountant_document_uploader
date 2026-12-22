@@ -19,7 +19,30 @@ from document_intake.validators.types import FieldInput, LineInput, Sev
 from .schemas import AMOUNT_KEYS, DATE_KEYS, SALES_INVOICE, SUPPLIER_BILL, family, header_fields
 
 CENT = Decimal("0.01")
-_CURRENCY_TOKENS = re.compile(r"(?i)\b(CAD|USD|C\$|US\$)\b|\$")
+_CURRENCY_TOKENS = re.compile(
+    r"(?i)\b(?:CAD|USD|EUR|GBP|AUD|NZD|JPY|INR|CHF|HKD|SGD|PKR|AED|MXN)\b"
+    r"|\b(?:C|CA|US|A|AU|NZ|HK|S)\$|[$\u20ac\u00a3\u00a5\u20b9]"
+)
+# Thousands separators that are not commas: spaces (also no-break), apostrophes (1'234.56).
+_GROUPING = re.compile(r"[\s\u00a0\u202f']")
+# "1.234,56" or "12,50": a comma before exactly two digits at the end is the decimal mark.
+# Unambiguous: with a comma as thousands separator three digits follow it ("1,234").
+_EUROPEAN = re.compile(r"^-?(?:\d{1,3}(?:\.\d{3})+|\d+),\d{2}$")
+# Currency symbols and short codes -> ISO code. "$" alone is not here: it is the default.
+CURRENCY_SYMBOLS = {
+    "\u20ac": "EUR",
+    "\u00a3": "GBP",
+    "\u00a5": "JPY",
+    "\u20b9": "INR",
+    "C$": "CAD",
+    "CA$": "CAD",
+    "US$": "USD",
+    "A$": "AUD",
+    "AU$": "AUD",
+    "NZ$": "NZD",
+    "HK$": "HKD",
+    "S$": "SGD",
+}
 _PLAIN_NUMBER = re.compile(r"^-?\d+(\.\d+)?$")
 _THOUSANDS = re.compile(r"^-?\d{1,3}(,\d{3})+(\.\d+)?$")
 _ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -55,7 +78,9 @@ def parse_money(value: Any) -> Decimal | None:
         negative, text = True, text[1:-1].strip()
     if text.endswith("-"):
         negative, text = True, text[:-1].strip()
-    text = _CURRENCY_TOKENS.sub("", text).replace(" ", "")
+    text = _GROUPING.sub("", _CURRENCY_TOKENS.sub("", text))
+    if _EUROPEAN.match(text):
+        text = text.replace(".", "").replace(",", ".")
     if text.startswith("-") and negative:
         raise ParseError("ambiguous sign")
     if _THOUSANDS.match(text):
@@ -308,6 +333,15 @@ def parse_header(key: str, raw: Any, default_currency: str) -> HeaderValue:
             )
         if _CURRENCY_CODE.match(value.upper()):
             return HeaderValue(value, value.upper(), value.upper())
+        if code := CURRENCY_SYMBOLS.get(value.upper().replace(" ", "")):
+            return HeaderValue(value, code, code)
+        if value == "$":
+            return HeaderValue(
+                value,
+                default_currency,
+                default_currency,
+                warning=f"Only “$” is printed; assumed {default_currency}.",
+            )
         return HeaderValue(value, "", None, problem="not an ISO currency code")
 
     if not value:

@@ -67,6 +67,8 @@ class LineInput:
     posting_date: Date | None = None
     quantity: Decimal | None = None
     unit_price: Decimal | None = None
+    # Statement rows: the account of the other side (proposed, or chosen by the reviewer).
+    category: str = ""
     # (severity, message) found while parsing the model's values for this line.
     problems: tuple[tuple[Sev, str], ...] = field(default_factory=tuple)
 

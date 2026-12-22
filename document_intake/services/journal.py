@@ -18,6 +18,7 @@ from datetime import date
 from decimal import Decimal
 
 from document_intake.conf import DEFAULTS, intake_settings
+from document_intake.extraction import categories
 from document_intake.extraction.schemas import SALES_INVOICE, SUPPLIER_BILL
 from document_intake.models import DocType
 from document_intake.validators import FieldInput, Issue, LineInput
@@ -43,6 +44,9 @@ class Entry:
     description: str
     postings: list[Posting] = field(default_factory=list)
     note: str = ""
+    # Tells apart two entries of one document without a line (an invoice and the payment
+    # it shows); "" keeps the ids of entries made before there were two.
+    key: str = ""
 
     @property
     def total_debit(self) -> Decimal:
@@ -182,6 +186,49 @@ def receipt_entry(
     return entry
 
 
+def payment_entry(
+    fields: Mapping[str, FieldInput],
+    doc_type: str,
+    *,
+    company_name: str = "",
+    names: Mapping[str, str] | None = None,
+) -> Entry | None:
+    """The payment an invoice shows as already made ("Amount paid"): a supplier bill's
+    payable is paid from the bank (or the account its payment method names); a sales
+    invoice's receivable is paid into the bank. None when nothing is shown paid."""
+    if doc_type != DocType.INVOICE:
+        return None
+    names = names or accounts()
+    paid, total = money(fields, "amount_paid"), money(fields, "total")
+    if paid is None or paid <= ZERO or total is None or total <= ZERO:
+        return None
+    if any(fields.get(key) is not None and fields[key].problem for key in ("amount_paid", "total")):
+        return None
+    direction, _ = invoice_direction(fields, company_name)
+    method = _text(fields, "payment_method")
+    number = _text(fields, "invoice_number")
+    entry = Entry(
+        None,
+        money_date(fields, "invoice_date"),
+        f"Payment on invoice {number}".strip() if number else "Payment on invoice",
+        key="payment",
+        note="The payment date is not printed: the invoice date is used.",
+    )
+    if direction == SALES_INVOICE:
+        customer = _text(fields, "buyer_name")
+        entry.postings = [
+            Posting(names["bank"], debit=paid),
+            Posting(names["receivable"], credit=paid, memo=customer),
+        ]
+    else:
+        account, _ = payment_account(method, names)
+        entry.postings = [
+            Posting(names["payable"], debit=paid, memo=_text(fields, "vendor_name")),
+            Posting(account, credit=paid, memo=_masked(method)),
+        ]
+    return entry
+
+
 _FIGURES = ("subtotal", "discount", *TAX_KEYS, "tip", "shipping", "total")
 
 
@@ -201,55 +248,37 @@ def money_date(fields: Mapping[str, FieldInput], key: str) -> date | None:
 
 # ------------------------------------------------------------------ statements
 
-_INTEREST = re.compile(r"(?i)\binterest\b")
-_FEE = re.compile(r"(?i)\b(fee|charge|service charge)s?\b")
-_CASH_ADVANCE = re.compile(r"(?i)\bcash\s*advance\b")
-_PAYMENT = re.compile(r"(?i)\b(payment|paiement|pymt|thank you)\b")
-
 
 def statement_entries(
     doc_type: str, lines: Sequence[LineInput], names: Mapping[str, str] | None = None
 ) -> list[Entry]:
     """One entry per transaction line (section 3.1). Lines without exactly one of debit and
-    credit are left out: they already carry an error."""
+    credit are left out: they already carry an error. The other side of the bank or card
+    account is the line's Account (``category``: proposed at extraction, changed by the
+    reviewer), else what ``categories.suggest_account`` proposes."""
     names = names or accounts()
     card = doc_type == DocType.CREDIT_CARD_STATEMENT
+    rules = intake_settings.ACCOUNT_RULES or []
     entries = []
     for line in lines:
         out, into = line.debit or ZERO, line.credit or ZERO
         if (out > ZERO) == (into > ZERO):
             continue
-        entry = Entry(line.line_no, line.date, line.description)
-        if card and out:
-            expense = (
-                names["interest"]
-                if _INTEREST.search(line.description)
-                else names["bank"]
-                if _CASH_ADVANCE.search(line.description)
-                else names["bank_charges"]
-                if _FEE.search(line.description)
-                else names["expense"]
+        side = categories.OUT if out else categories.IN
+        account = (
+            line.category.strip()
+            or (
+                categories.suggest_account(
+                    line.description, side, card=card, names=names, rules=rules
+                )[0]
             )
-            entry.postings = [
-                Posting(expense, debit=out),
-                Posting(names["credit_card"], credit=out),
-            ]
-        elif card:
-            other = names["bank"] if _PAYMENT.search(line.description) else names["expense"]
-            entry.postings = [
-                Posting(names["credit_card"], debit=into),
-                Posting(other, credit=into),
-            ]
-        elif out:
-            entry.postings = [
-                Posting(names["expense"], debit=out),
-                Posting(names["bank"], credit=out),
-            ]
+        )
+        own = names["credit_card"] if card else names["bank"]
+        entry = Entry(line.line_no, line.date, line.description)
+        if out:
+            entry.postings = [Posting(account, debit=out), Posting(own, credit=out)]
         else:
-            entry.postings = [
-                Posting(names["bank"], debit=into),
-                Posting(names["income"], credit=into),
-            ]
+            entry.postings = [Posting(own, debit=into), Posting(account, credit=into)]
         entries.append(entry)
     return entries
 
@@ -265,7 +294,10 @@ def entries_for(
         return statement_entries(doc_type, lines)
     if doc_type in (DocType.RECEIPT, DocType.INVOICE):
         entry = receipt_entry(fields, doc_type, company_name=company_name)
-        return [entry] if entry is not None else []
+        if entry is None:
+            return []
+        payment = payment_entry(fields, doc_type, company_name=company_name)
+        return [entry, payment] if payment is not None else [entry]
     return []
 
 

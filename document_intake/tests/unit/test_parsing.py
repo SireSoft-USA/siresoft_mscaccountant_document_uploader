@@ -32,6 +32,15 @@ from document_intake.validators.types import Sev
         ("(50.00)", Decimal("-50.00")),
         ("50.00-", Decimal("-50.00")),
         ("12.500", Decimal("12.50")),  # trailing zeros are exact, not rounding
+        # European decimal comma: two digits after the comma cannot be a thousands group.
+        ("1.234,56", Decimal("1234.56")),
+        ("12,34", Decimal("12.34")),
+        ("\u20ac 1.234,56", Decimal("1234.56")),
+        ("\u00a3 8,000.60", Decimal("8000.60")),
+        ("GBP 12.40", Decimal("12.40")),
+        ("1 234,56", Decimal("1234.56")),
+        ("1'234.56", Decimal("1234.56")),
+        ("A$ 99.95", Decimal("99.95")),
         (7, Decimal("7.00")),
         (None, None),
         ("", None),
@@ -50,8 +59,9 @@ def test_parse_money_valid(raw, expected) -> None:
     [
         ">$12.40",
         "12.345",
-        "1.234,56",
-        "12,34",
+        "1.234",  # a thousands group or three decimals: not guessed
+        "12,3",
+        "1.234,5",
         "abc",
         "--5",
         "(-5.00)",
@@ -231,3 +241,22 @@ def test_line_as_input() -> None:
 
 def test_no_lines_when_model_returns_none() -> None:
     assert build_lines(DocType.BANK_STATEMENT, {"transactions": None}) == []
+
+
+@pytest.mark.parametrize(
+    ("printed", "code", "warns"),
+    [
+        ("EUR", "EUR", False),
+        ("\u20ac", "EUR", False),
+        ("\u00a3", "GBP", False),
+        ("US$", "USD", False),
+        ("C$", "CAD", False),
+        ("A$", "AUD", False),
+        ("$", "CAD", True),  # only "$": the default currency, with a warning
+    ],
+)
+def test_currency_symbols_become_iso_codes(printed, code, warns) -> None:
+    from document_intake.extraction.parsing import parse_header
+
+    value = parse_header("currency", printed, "CAD")
+    assert (value.normalized_value, bool(value.warning), value.problem) == (code, warns, "")

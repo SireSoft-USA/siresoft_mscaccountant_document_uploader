@@ -275,6 +275,44 @@ DEFAULTS: dict[str, Any] = {
     # Ledger accounts of the proposed journal entries (sections 3.1, 5.2, 6.2, 7.2) and of
     # the common export record (section 10). A reviewer's "Account" field replaces the
     # expense (or revenue) account of one document.
+    # Accounts proposed for statement rows (extraction/categories.py), tried in order after
+    # the account a reviewer chose for the same merchant on an approved document. "match":
+    # a regular expression on the description (case ignored); "side": "out" (money out, a
+    # card charge), "in", or "" for both. Only a proposal: the reviewer can change it.
+    # Dates in the QuickBooks exports (qbo_journal, iif): strftime format. MM/DD/YYYY is
+    # what QuickBooks Desktop and North American QuickBooks Online companies read.
+    "QUICKBOOKS_DATE_FORMAT": "%m/%d/%Y",
+    "ACCOUNT_RULES": [
+        {
+            "match": r"\b(hydro|enbridge|alectra|electricity|natural gas|utilit)",
+            "account": "Utilities",
+            "side": "out",
+        },
+        {
+            "match": r"\b(bell|rogers|telus|fido|koodo|freedom mobile|internet|wireless)\b",
+            "account": "Telephone and Internet",
+            "side": "out",
+        },
+        {
+            "match": r"\b(petro[- ]?canada|esso|shell|husky|ultramar|pioneer|fuel)\b",
+            "account": "Fuel",
+            "side": "out",
+        },
+        {"match": r"\b(parking|impark)\b", "account": "Parking", "side": "out"},
+        {"match": r"\binsuran", "account": "Insurance", "side": "out"},
+        {"match": r"\b(rent|lease|leasing)\b", "account": "Rent", "side": "out"},
+        {"match": r"\b(payroll|wages|salary)\b", "account": "Wages", "side": "out"},
+        {
+            "match": r"\b(wsib|cra|receiver general)\b",
+            "account": "Taxes and Licences",
+            "side": "out",
+        },
+        {
+            "match": r"\b(moneris settlement|square|stripe|shopify|uber holdings|skipthedishes)\b",
+            "account": "Sales",
+            "side": "in",
+        },
+    ],
     "LEDGER_ACCOUNTS": {
         "bank": "Bank",
         "cash": "Cash",

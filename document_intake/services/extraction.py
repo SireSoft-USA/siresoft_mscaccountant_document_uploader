@@ -28,6 +28,8 @@ from document_intake.exceptions import (
     ProviderUnavailable,
 )
 from document_intake.extraction import (
+    categories,
+    chunks,
     invoice_text,
     parsing,
     prompts,
@@ -60,6 +62,7 @@ from . import (
     audit,
     bank_extraction,
     card_extraction,
+    journal,
     lifecycle,
     receipts,
     splitting,
@@ -126,12 +129,40 @@ class PreparedInput:
         return chosen
 
     @property
+    def too_long(self) -> bool:
+        """A digital PDF whose text does not fit one model request (MAX_TEXT_CHARS)."""
+        return self.method == ExtractionMethod.PDF_TEXT and len(self.text) > int(
+            intake_settings.MAX_TEXT_CHARS
+        )
+
+    def text_parts(self) -> list[tuple[list[int], str]]:
+        """A too-long text cut at page boundaries: (page numbers, marked text) per part,
+        each at most MAX_TEXT_CHARS. DocumentTooLarge when one page alone is longer."""
+        pages = processor.split_pages(self.text)
+        groups = chunks.page_groups(pages, int(intake_settings.MAX_TEXT_CHARS))
+        if not groups:
+            raise DocumentTooLarge(TEXT_TOO_LONG)
+        return [(numbers, chunks.group_text(pages, numbers)) for numbers in groups]
+
+    def head(self) -> PreparedInput:
+        """The first part of a too-long text (enough to tell the document type); the input
+        itself otherwise."""
+        if not self.too_long:
+            return self
+        return replace(self, text=self.text_parts()[0][1])
+
+    @property
     def checking_text(self) -> str:
         """The text the model's answer is checked against: the PDF's own text, or OCR."""
         return self.text or self.ocr_text
 
 
-def prepare_input(data: bytes, mime_type: str, ocr_text: str = "") -> PreparedInput:
+TEXT_TOO_LONG = "The PDF text is longer than the configured model context allows."
+
+
+def prepare_input(
+    data: bytes, mime_type: str, ocr_text: str = "", *, allow_long: bool = False
+) -> PreparedInput:
     """Route a document.
 
     PDF with a usable text layer -> pdfplumber text (no vision call).
@@ -139,15 +170,15 @@ def prepare_input(data: bytes, mime_type: str, ocr_text: str = "") -> PreparedIn
 
     ``ocr_text``: a scanned PDF's pages already read by OCR (a part of a split file); used
     instead of reading them again when it has one text per page.
+    ``allow_long``: a text longer than MAX_TEXT_CHARS is returned (``too_long``) for the
+    caller to read in parts, instead of raising DocumentTooLarge.
     """
     if mime_type == "application/pdf":
         pdf = sources.read_pdf_text(io.BytesIO(data))
         if pdf.has_text_layer():
             text = pdf.text
-            if len(text) > intake_settings.MAX_TEXT_CHARS:
-                raise DocumentTooLarge(
-                    "The PDF text is longer than the configured model context allows."
-                )
+            if len(text) > intake_settings.MAX_TEXT_CHARS and not allow_long:
+                raise DocumentTooLarge(TEXT_TOO_LONG)
             return PreparedInput(ExtractionMethod.PDF_TEXT, pdf.page_count, text=text, pdf=data)
         # The model gets at most MAX_VISION_PAGES page images; OCR reads every page, so a
         # file of several invoices is still split, and the rest is reported as not read.
@@ -330,18 +361,19 @@ def _extract(
 
     with document.file.open("rb") as fp:
         data = fp.read()
-    prepared = prepare_input(data, document.mime_type, document.ocr_text)
+    prepared = prepare_input(data, document.mime_type, document.ocr_text, allow_long=True)
     every_page = prepared.checking_text  # OCR of a long scan: also the pages not sent
+    head = prepared.head()  # a long digital text: its type is told from the first part
 
     doc_type = document.doc_type
     detected = ""
     if doc_type == DocType.AUTO:
-        detected, used = classify_fitting(provider, prepared)
+        detected, used = classify_fitting(provider, head)
         doc_type = detected
-        if used is not prepared:
+        if used is not head:
             prepared = used  # the model takes no more pages than this at once
     elif document.verify_doc_type:
-        detected = _check_type(provider, prepared, doc_type)
+        detected = _check_type(provider, head, doc_type)
 
     # Several invoices or receipts in one PDF: each becomes its own document, read alone.
     scanned = prepared.method == ExtractionMethod.VISION_OCR
@@ -350,6 +382,10 @@ def _extract(
         splitting.split_document(document, data, parts, detected, every_page if scanned else "")
         return None
 
+    if prepared.too_long and doc_type not in (DocType.INVOICE, DocType.RECEIPT):
+        # Only invoices and receipts are read in parts: a statement's balances need every
+        # row in one reading.
+        raise DocumentTooLarge(TEXT_TOO_LONG)
     unread = prepared.pages_not_read
     if unread is not None:
         if doc_type in (DocType.BANK_STATEMENT, DocType.CREDIT_CARD_STATEMENT):
@@ -373,10 +409,13 @@ def _extract(
     else:
         task = prompts.TASK_PROMPTS[doc_type]
         schema = schemas.SCHEMA_FOR_TYPE[doc_type]
-        response, prepared = ask_fitting(
-            prepared, lambda given: provider.complete_json(_request(given, task, schema))
-        )
-        extracted, model_name = dict(response.data), response.model_name
+        if prepared.too_long:
+            extracted, model_name = read_in_parts(provider, prepared, task, schema)
+        else:
+            response, prepared = ask_fitting(
+                prepared, lambda given: provider.complete_json(_request(given, task, schema))
+            )
+            extracted, model_name = dict(response.data), response.model_name
         unread = prepared.pages_not_read
         if unread is not None:
             # Highlighted on the review screen: these pages are not in the result.
@@ -414,6 +453,74 @@ def _extract(
     )
 
 
+def read_in_parts(
+    provider: ExtractionProvider, prepared: PreparedInput, task: str, schema: dict[str, Any]
+) -> tuple[dict[str, Any], str]:
+    """A long digital invoice: each part of its text read alone, the answers joined."""
+    parts = prepared.text_parts()
+    answers = []
+    model_name = ""
+    for index, (numbers, text) in enumerate(parts, 1):
+        note = chunks.part_note(index, len(parts), numbers)
+        part = replace(prepared, text=text)
+        response = provider.complete_json(_request(part, f"{task}\n\n{note}", schema))
+        answers.append(dict(response.data))
+        model_name = response.model_name
+    logger.info("long text read in parts", extra={"parts": len(parts)})
+    extracted = chunks.merge(answers)
+    extracted["read_in_parts"] = len(parts)
+    return extracted, model_name
+
+
+def account_history(document: Document) -> dict[tuple[str, str], str]:
+    """(merchant, side) -> the account a reviewer kept for it on this client's approved
+    documents, the most recent first. Uncategorized accounts are not decisions."""
+    names = journal.accounts()
+    rows = (
+        ExtractedLine.objects.filter(
+            result__document__uploaded_by=document.uploaded_by,
+            result__document__owner_reference=document.owner_reference,
+            result__document__status__in=(DocumentStatus.APPROVED, DocumentStatus.EXPORTED),
+            excluded_by_operator=False,
+        )
+        .exclude(category="")
+        .exclude(result__document=document)
+        .order_by("-result__created_at", "line_no")
+        .values_list("description", "debit", "credit", "category")[:ACCOUNT_HISTORY_ROWS]
+    )
+    found: dict[tuple[str, str], str] = {}
+    for description, debit, credit, account in rows:
+        side = categories.side_of(debit, credit)
+        key = categories.merchant_key(description)
+        if side and key and not categories.is_uncategorized(account, names):
+            found.setdefault((key, side), account)
+    return found
+
+
+ACCOUNT_HISTORY_ROWS = 5000
+
+
+def proposed_accounts(
+    document: Document, doc_type: str, line_rows: Sequence[parsing.LineRow]
+) -> dict[int, tuple[str, str]]:
+    """Statement rows: line number -> (proposed account, where it came from)."""
+    if doc_type not in splitting.STATEMENT_TYPES:
+        return {}
+    names = journal.accounts()
+    rules = intake_settings.ACCOUNT_RULES or []
+    history = account_history(document)
+    card = doc_type == DocType.CREDIT_CARD_STATEMENT
+    proposed = {}
+    for row in line_rows:
+        side = categories.side_of(row.debit, row.credit)
+        if side is None:
+            continue
+        proposed[row.line_no] = categories.suggest_account(
+            row.description, side, card=card, names=names, rules=rules, history=history
+        )
+    return proposed
+
+
 def _store(
     document: Document,
     doc_type: str,
@@ -427,6 +534,7 @@ def _store(
     currency = str(intake_settings.DEFAULT_CURRENCY)
     field_rows = parsing.build_fields(doc_type, data, currency)
     line_rows = parsing.build_lines(doc_type, data)
+    proposed = proposed_accounts(document, doc_type, line_rows)
     # Section 3, step 3: the type and how sure it is, from the document's own words.
     classification = type_evidence.evidence(
         doc_type, prepared.checking_text, chosen_by_operator=not detected
@@ -485,7 +593,10 @@ def _store(
                 quantity=row.quantity,
                 unit_price=row.unit_price,
                 page=row.page,
-                raw=row.raw,
+                category=proposed.get(row.line_no, ("", ""))[0],
+                raw={**row.raw, "account_source": proposed[row.line_no][1]}
+                if row.line_no in proposed
+                else row.raw,
             )
             for row in line_rows
         )

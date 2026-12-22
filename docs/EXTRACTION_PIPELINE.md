@@ -158,6 +158,21 @@ Balance, running balance, printed totals, row and per-card checks are unchanged.
 | `providers/ollama.py` | passes Ollama's token counts on (`prompt_eval_count`, `eval_count`) |
 | `services/validation.py` | review page issues from the record |
 
+## Amounts, rows on the page and long invoices
+
+- Amounts: `$ € £ ¥ ₹` and ISO codes (CAD, USD, EUR, GBP, ...) are read; the European
+  form `1.234,56` and spaces or apostrophes as thousands separators too. A bare `$` is the
+  default currency, with a warning to check it.
+- Row on the page: the review table's row number opens the page in the viewer with the
+  row's own printed line cut out (`lines/<id>/snippet.png`), found by its amount, words
+  and day in the PDF's text. Digital PDFs only; scans show the whole page.
+- Long digital invoices and receipts whose text is longer than `MAX_TEXT_CHARS` are read
+  in parts at page boundaries and joined (line items in order, the header from the first
+  part, totals from the last); the review page shows `read_in_parts`. Statements are
+  still refused when too long: their balances need every row in one reading. With the
+  default `INTAKE_SPLIT_BY=page` every page is a document of its own anyway; this
+  matters with `INTAKE_SPLIT_BY=invoice`.
+
 ## Risks and limits
 
 - Rows the balances cannot tell apart (equal amounts in and out) need a person; a later

@@ -11,6 +11,7 @@ from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any
 
 import pdfplumber
@@ -510,4 +511,72 @@ def render_preview(data: bytes, mime_type: str, page_number: int, dpi: int) -> b
         pdf.close()
     out = io.BytesIO()
     (image if image.mode in ("RGB", "L") else image.convert("RGB")).save(out, format="PNG")
+    return out.getvalue()
+
+
+# ------------------------------------------------------------- a row's place on its page
+
+_AMOUNT_MARKS = re.compile(r"[$()\u2212+,]|CR$|DR$|-$|^-", re.I)
+_HINT_WORD = re.compile(r"[A-Za-z]{3,}")
+ROW_SNIPPET_PADDING = 4.0  # points above and below the printed line
+
+
+def row_band(
+    data: bytes, page_number: int, amount: Decimal, description: str = "", day: int | None = None
+) -> tuple[float, float] | None:
+    """Where a statement row or item line is printed on a digital PDF page: (top, bottom)
+    in points, found by its amount in the page's words and, among lines with that amount,
+    the one that also shows its description's first words or its day. None when the page
+    has no text (a scan) or the amount is not on it."""
+    wanted = {f"{abs(amount):,.2f}".replace(",", ""), f"{abs(amount):.2f}"}
+    hints = {word.upper() for word in _HINT_WORD.findall(description)[:3]}
+    # Numbers in the description (a cheque number, a store number) tell equal rows apart.
+    numbers = set(re.findall(r"\d{3,}", description))
+    try:
+        with pdfplumber.open(io.BytesIO(data)) as pdf:
+            if not 1 <= page_number <= len(pdf.pages):
+                return None
+            words = pdf.pages[page_number - 1].extract_words()
+    except Exception:  # an unreadable file has no rows to show
+        return None
+    lines: list[list[dict[str, Any]]] = []
+    for word in sorted(words, key=lambda w: (round(float(w["top"])), float(w["x0"]))):
+        if lines and abs(float(lines[-1][0]["top"]) - float(word["top"])) <= 3:
+            lines[-1].append(word)
+        else:
+            lines.append([word])
+    best: tuple[int, float, float] | None = None
+    for line in lines:
+        texts = [str(w["text"]) for w in line]
+        if not any(_AMOUNT_MARKS.sub("", text) in wanted for text in texts):
+            continue
+        upper = " ".join(texts).upper()
+        score = sum(2 for hint in hints if hint in upper)
+        score += sum(3 for number in numbers if re.search(rf"(?<!\d){number}(?!\d)", upper))
+        if day is not None and re.search(rf"(?<!\d)0?{day}(?!\d)", upper):
+            score += 1
+        top = min(float(w["top"]) for w in line)
+        bottom = max(float(w["bottom"]) for w in line)
+        if best is None or score > best[0]:
+            best = (score, top, bottom)
+    return None if best is None else (best[1], best[2])
+
+
+def render_band(data: bytes, page_number: int, top: float, bottom: float, dpi: int) -> bytes:
+    """The strip of a PDF page between ``top`` and ``bottom`` (points), as PNG."""
+    pdf = pdfium.PdfDocument(data)
+    try:
+        page = pdf[page_number - 1]
+        try:
+            scale = dpi / 72
+            image = page.render(scale=scale).to_pil()
+        finally:
+            page.close()
+    finally:
+        pdf.close()
+    upper = max(0, int((top - ROW_SNIPPET_PADDING) * scale))
+    lower = min(image.height, int((bottom + ROW_SNIPPET_PADDING) * scale))
+    strip = image.crop((0, upper, image.width, max(lower, upper + 1)))
+    out = io.BytesIO()
+    (strip if strip.mode in ("RGB", "L") else strip.convert("RGB")).save(out, format="PNG")
     return out.getvalue()

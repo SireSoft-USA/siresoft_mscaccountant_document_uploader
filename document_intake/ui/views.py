@@ -46,7 +46,7 @@ from document_intake.api.permissions import (
 from document_intake.api.throttles import ChatRateThrottle, UploadRateThrottle
 from document_intake.conf import intake_settings
 from document_intake.exceptions import IntakeError
-from document_intake.extraction import sources
+from document_intake.extraction import categories, sources
 from document_intake.extraction.schemas import AMOUNT_KEYS, DATE_KEYS, REVIEWER_KEYS, family
 from document_intake.models import (
     AuditAction,
@@ -83,6 +83,9 @@ IN_PROGRESS = {DocumentStatus.UPLOADED, DocumentStatus.PROCESSING}
 EDITABLE = {DocumentStatus.NEEDS_REVIEW, DocumentStatus.NEEDS_CLARIFICATION}
 CAN_REJECT = {*EDITABLE, DocumentStatus.DUPLICATE, DocumentStatus.FAILED}
 
+# Statement rows: the other side of the bank or card account, proposed by code
+# (extraction/categories.py) and changed by the reviewer; the journal entry uses it.
+ACCOUNT_COLUMN = {"key": "category", "label": "Account", "kind": "text"}
 # Bank statements: debits on the left money column, credits on the right (section 4.3).
 STATEMENT_COLUMNS = [
     {"key": "date", "label": "Date", "kind": "date"},
@@ -90,6 +93,7 @@ STATEMENT_COLUMNS = [
     {"key": "debit", "label": "Debit (Out)", "kind": "money"},
     {"key": "credit", "label": "Credit (In)", "kind": "money"},
     {"key": "balance", "label": "Balance", "kind": "money"},
+    ACCOUNT_COLUMN,
 ]
 # Receipt and invoice items: quantity x unit price = line total (sections 6.3 and 7.3).
 RECEIPT_COLUMNS = [
@@ -106,6 +110,9 @@ CARD_COLUMNS = [
     {"key": "transaction_number", "label": "Transaction #", "kind": "text"},
     {"key": "description", "label": "Description", "kind": "text"},
     {"key": "card_last4", "label": "Card", "kind": "text"},
+    # Worked out by code from the side and the words (extraction/categories.py); not edited.
+    {"key": "kind", "label": "Type", "kind": "label"},
+    ACCOUNT_COLUMN,
 ]
 CARD_TAX_COLUMNS = [
     {"key": "pre_tax", "label": "Pre-tax", "kind": "money"},
@@ -416,6 +423,18 @@ def _latest_result(document: Document) -> ExtractionResult | None:
     )
 
 
+def _card_kind_label(line: Any) -> str:
+    side = categories.side_of(line.debit, line.credit)
+    return categories.KIND_LABELS[categories.card_kind(line.description, side)] if side else ""
+
+
+def _account_hint(line: Any) -> str:
+    """Where a proposed account came from; nothing once a person has edited the line."""
+    source = (line.raw or {}).get("account_source", "") if line.edited_at is None else ""
+    label = categories.SOURCE_LABELS.get(source, "")
+    return f"Proposed from {label}." if label else ""
+
+
 def card_tables(report: card_statement.CardReport, lines: list[Any]) -> dict[str, Any]:
     """Debits, Credits and (if any) rows without an amount, ready for the template."""
     by_id = {str(line.pk): line for line in lines}
@@ -434,15 +453,17 @@ def card_tables(report: card_statement.CardReport, lines: list[Any]) -> dict[str
         for row in rows:
             line = by_id[row.id]
             amount = None if row.amount is None else abs(row.amount)
+            values = {"charge": amount, "payment": amount, "kind": _card_kind_label(line)}
             entries.append(
                 {
                     "line": line,
                     "cells": [
                         {
                             **col,
-                            "value": amount
-                            if col["key"] in ("charge", "payment")
+                            "value": values[col["key"]]
+                            if col["key"] in values
                             else getattr(line, col["key"]),
+                            "hint": _account_hint(line) if col["key"] == "category" else "",
                         }
                         for col in columns
                     ],
@@ -517,7 +538,12 @@ def review_context(document: Document, *, can_review: bool) -> dict[str, Any]:
     marks = same_value.line_marks(found)
     for line in lines:
         line.cells = [  # type: ignore[attr-defined]
-            {**col, "value": _cell_value(getattr(line, col["key"]), col["kind"])} for col in columns
+            {
+                **col,
+                "value": _cell_value(getattr(line, col["key"]), col["kind"]),
+                "hint": _account_hint(line) if col["key"] == "category" else "",
+            }
+            for col in columns
         ]
         line.same_value = marks.get(line.line_no, "")  # type: ignore[attr-defined]
     # Lines the operator excluded stay in the table but not in any total (section 8.3).
@@ -622,6 +648,8 @@ def _journal_view(document: Document, fields: list[Any], lines: list[Any]) -> di
         "total_credit": entry.total_credit,
         "balanced": entry.balanced(Decimal("0.01")),
         "note": entry.note,
+        # The payment an invoice shows as made ("Amount paid"), as its own entry.
+        "payment": entries[1] if len(entries) > 1 else None,
     }
 
 
@@ -934,8 +962,49 @@ def viewer(request: HttpRequest, pk: Any) -> HttpResponse:
         number = min(max(1, int(request.GET.get("page", "1"))), count)
     except ValueError:
         number = 1
-    context = {"document": document, "page_number": number, "page_count": count}
+    context: dict[str, Any] = {"document": document, "page_number": number, "page_count": count}
+    # A row's number was clicked: its page, with the strip it is printed on above it.
+    line = _line_of(document, request.GET.get("line", ""))
+    if line is not None:
+        context["line"] = line
+        context["line_band"] = _line_band(document, line, number) is not None
     return render(request, "document_intake/partials/viewer.html", context)
+
+
+def _line_of(document: Document, line_id: str) -> ExtractedLine | None:
+    try:
+        uuid.UUID(line_id)
+    except ValueError:
+        return None
+    return ExtractedLine.objects.filter(pk=line_id, result__document=document).first()
+
+
+def _line_band(document: Document, line: ExtractedLine, page: int) -> tuple[float, float] | None:
+    """Where ``line`` is printed on ``page`` of a digital PDF; None for scans and photos."""
+    amount = line.debit or line.credit or line.amount
+    if document.mime_type != "application/pdf" or amount is None:
+        return None
+    with document.file.open("rb") as fp:
+        data = fp.read()
+    day = line.date.day if line.date else None
+    return sources.row_band(data, page, amount, line.description, day)
+
+
+@intake_view
+@require_GET
+def line_snippet(request: HttpRequest, pk: Any, line_id: Any) -> HttpResponse:
+    """The strip of the original page a row is printed on (digital PDFs), as PNG."""
+    document = get_document(request, pk)
+    line = _line_of(document, str(line_id))
+    page = (line.page or 1) if line is not None else 1
+    band = _line_band(document, line, page) if line is not None else None
+    if band is None:
+        raise Http404("This row's place on the page is not known.")
+    with document.file.open("rb") as fp:
+        png = sources.render_band(fp.read(), page, band[0], band[1], 150)
+    response = HttpResponse(png, content_type="image/png")
+    response["Cache-Control"] = "private, no-store"
+    return response
 
 
 @intake_view
@@ -984,7 +1053,13 @@ def export_csv(request: HttpRequest, pk: Any) -> HttpResponse:
         filename, text = export.export_csv(document, request.user, layout)
     except IntakeError as exc:
         return HttpResponse(str(exc), status=409, content_type="text/plain")
-    kind = "application/json" if filename.endswith(".json") else "text/csv"
+    kind = (
+        "application/json"
+        if filename.endswith(".json")
+        else "text/plain"
+        if filename.endswith(".iif")
+        else "text/csv"
+    )
     response = HttpResponse(text, content_type=f"{kind}; charset=utf-8")
     response["Content-Disposition"] = content_disposition_header(True, filename) or "attachment"
     response["Cache-Control"] = "private, no-store"

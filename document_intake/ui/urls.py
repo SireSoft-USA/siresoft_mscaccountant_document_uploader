@@ -21,6 +21,7 @@ urlpatterns = [
     path(doc + "status/", views.review_status, name="review-status"),
     path(doc + "viewer/", views.viewer, name="viewer"),
     path(doc + "pages/<int:number>.png", views.page_image, name="page-image"),
+    path(doc + "lines/<uuid:line_id>/snippet.png", views.line_snippet, name="line-snippet"),
     path(doc + "file/", views.original_file, name="file"),
     path(doc + "export.csv", views.export_csv, name="export-csv"),
     path(doc + "export.xlsx", views.export_xlsx, name="export-xlsx"),

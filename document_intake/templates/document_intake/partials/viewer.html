@@ -13,6 +13,17 @@
     <span class="viewer__spacer"></span>
     <a class="btn btn--sm btn--ghost" href="{% url 'document_intake:file' document.pk %}" target="_blank" rel="noopener">Original</a>
   </div>
+  {% if line %}
+  <div class="viewer__line" role="status">
+    <p class="viewer__line-title">Line {{ line.line_no }}{% if line.description %}: {{ line.description|truncatechars:60 }}{% endif %}</p>
+    {% if line_band %}
+    <img class="viewer__snippet" src="{% url 'document_intake:line-snippet' document.pk line.pk %}"
+         alt="Line {{ line.line_no }} as printed on page {{ page_number }}">
+    {% else %}
+    <p class="field__hint">Shown on page {{ page_number }}. The exact line is marked on digital PDFs only.</p>
+    {% endif %}
+  </div>
+  {% endif %}
   <div class="viewer__stage">
     <img class="viewer__page" src="{% url 'document_intake:page-image' document.pk page_number %}"
          alt="Page {{ page_number }} of {{ document.original_filename }}">

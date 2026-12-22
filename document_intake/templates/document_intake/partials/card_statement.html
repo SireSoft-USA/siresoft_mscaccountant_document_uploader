@@ -38,15 +38,23 @@
       <tbody>
         {% for row in table.rows %}{% with line=row.line %}
         <tr id="line-{{ line.line_no }}" {% if line.status != "ok" %}class="is-{{ line.status }}"{% endif %}>
-          <td class="lines__no"{% if line.page %} title="Page {{ line.page }}"{% endif %}>{{ line.line_no }}</td>
+          <td class="lines__no"><button class="lines__goto" type="button" title="Show on page {{ line.page|default:1 }}"
+                    aria-label="Line {{ line.line_no }}: show it on the original page"
+                    hx-get="{% url 'document_intake:viewer' document.pk %}?page={{ line.page|default:1 }}&amp;line={{ line.pk }}"
+                    hx-target="#viewer" hx-swap="outerHTML">{{ line.line_no }}</button></td>
           {% for cell in row.cells %}
+          {% if cell.kind == "label" %}
+          <td class="lines__kind">{{ cell.value }}</td>
+          {% else %}
           <td>
             <input class="lines__cell{% if cell.kind == 'money' %} num{% endif %}" data-col="{{ cell.key }}"
                    id="cell-{{ line.pk }}-{{ cell.key }}" name="{{ cell.key }}" value="{{ cell.value|plain }}"
                    autocomplete="off" aria-label="Line {{ line.line_no }} {{ cell.label }}"
                    {% if cell.kind == "date" %}placeholder="YYYY-MM-DD"{% elif cell.kind == "money" %}inputmode="text"{% endif %}
+                   {% if cell.hint %}title="{{ cell.hint }}"{% endif %}
                    {% if editable %}hx-post="{% url 'document_intake:edit-line' document.pk line.pk %}" hx-trigger="change"{% else %}disabled{% endif %}>
           </td>
+          {% endif %}
           {% endfor %}
           {% if table.key == "debits" %}
           <td class="lines__receipt">

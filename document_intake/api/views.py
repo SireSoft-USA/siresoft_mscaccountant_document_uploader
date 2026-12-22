@@ -497,11 +497,18 @@ class DocumentViewSet(
     @action(detail=True, methods=["get"], url_path=r"export\.csv", url_name="export-csv")
     def export_csv(self, request: Request, pk: str | None = None) -> HttpResponse:
         """Approved data as CSV. The first export moves the document to ``exported``.
-        ``?layout=``: records, records_json, bank3 or bank4 (section 10); default CSV
+        ``?layout=``: records, records_json, bank3 or bank4 (section 10), qbo_journal
+        (QuickBooks Online journal import CSV) or iif (QuickBooks Desktop); default CSV
         without it."""
         layout = request.query_params.get("layout", "default") or "default"
         filename, content = export.export_csv(self.get_object(), request.user, layout)
-        kind = "application/json" if filename.endswith(".json") else "text/csv"
+        kind = (
+            "application/json"
+            if filename.endswith(".json")
+            else "text/plain"
+            if filename.endswith(".iif")
+            else "text/csv"
+        )
         response = HttpResponse(content, content_type=f"{kind}; charset=utf-8")
         response["Content-Disposition"] = content_disposition_header(True, filename) or ""
         response["Cache-Control"] = "private, no-store"

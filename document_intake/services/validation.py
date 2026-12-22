@@ -8,6 +8,7 @@ derived data, regenerated from the fields and lines, not financial records).
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from decimal import Decimal
 from typing import Any
 
@@ -65,7 +66,7 @@ def line_input(row: ExtractedLine, doc_type: str) -> LineInput:
             doc_type, {"transactions" if statement else "line_items": [row.raw]}
         )[0]
         rebuilt.line_no = row.line_no
-        return rebuilt.as_input()
+        return replace(rebuilt.as_input(), category=row.category)
     line = parsing.LineRow(
         line_no=row.line_no,
         raw=row.raw,
@@ -86,7 +87,7 @@ def line_input(row: ExtractedLine, doc_type: str) -> LineInput:
         line.problems = parsing.statement_line_problems(line)
     else:
         line.problems = parsing.item_line_problems(line)
-    return line.as_input()
+    return replace(line.as_input(), category=row.category)
 
 
 RECEIPT_AMOUNTS = ("subtotal", "gst", "hst", "pst", "total")
@@ -280,6 +281,23 @@ def pages_not_read(data: Mapping[str, Any]) -> list[Issue]:
     ]
 
 
+def read_in_parts(data: Mapping[str, Any]) -> list[Issue]:
+    """A long digital invoice read in parts (extraction ``read_in_parts``): the line items
+    were joined from several readings, so a reviewer checks the totals against them."""
+    parts = data.get("read_in_parts") or 0
+    if not parts:
+        return []
+    return [
+        Issue(
+            "read_in_parts",
+            Sev.WARNING,
+            f"This invoice is too long for one reading: it was read in {parts} parts and "
+            "the line items joined. Check that no item is missing or repeated where one "
+            "part ends and the next begins.",
+        )
+    ]
+
+
 def page_numbering_restarts(data: Mapping[str, Any]) -> list[Issue]:
     """A statement read as one whose printed page numbers start again at 1 (extraction
     ``page_numbering_restarts``): the file may hold more than one statement."""
@@ -357,6 +375,7 @@ def validate_result(result: ExtractionResult) -> list[ValidationIssue]:
         found += amounts_not_in_text(result.raw_text, field_rows, fields)
         found += subtotal_set_aside(result.structured_data, fields)
     found += pages_not_read(result.structured_data or {})
+    found += read_in_parts(result.structured_data or {})
     found += page_numbering_restarts(result.structured_data or {})
     found += doc_type_mismatch(result.document)
     if doc_type == DocType.BANK_STATEMENT:

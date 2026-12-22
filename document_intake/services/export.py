@@ -9,6 +9,8 @@ Other layouts (specification, section 10), chosen with ``layout``:
   records_json  the same records as JSON
   bank3         bank-feed CSV: Date, Description, Amount (money out negative)
   bank4         bank-feed CSV: Date, Description, Debit, Credit (as the review screen)
+  qbo_journal   QuickBooks Online "Import journal entries" CSV, one row per posting
+  iif           QuickBooks Desktop IIF general journal (tab-separated TRNS / SPL lines)
 Lines an operator excluded (same-value decision) are left out of the default and bank-feed
 files; in the common records they are listed with review_status "excluded_by_operator".
 The target accounting system's exact import format must still be confirmed with its own
@@ -20,8 +22,10 @@ Only approved (or already exported) documents can be exported.
 from __future__ import annotations
 
 import csv
+import datetime as dt
 import io
 import json
+import re
 import uuid
 from decimal import Decimal
 from typing import Any
@@ -30,6 +34,7 @@ from django.db import transaction
 
 from document_intake.conf import intake_settings
 from document_intake.exceptions import InvalidTransition
+from document_intake.extraction import categories
 from document_intake.extraction.schemas import SALES_INVOICE, family
 from document_intake.models import AuditAction, DocType, Document, DocumentStatus, ExtractionResult
 from document_intake.validators.common import money
@@ -94,7 +99,18 @@ def _receipt_rows(result: ExtractionResult, currency_default: str) -> list[list[
     ]
 
 
-LAYOUTS = ("default", "records", "records_json", "bank3", "bank4")
+LAYOUTS = ("default", "records", "records_json", "bank3", "bank4", "qbo_journal", "iif")
+# QuickBooks Online "Import journal entries" (Settings > Import data > Journal entries):
+# one row per posting, the rows of one entry share a Journal No.
+QBO_JOURNAL_COLUMNS = [
+    "Journal No",
+    "Journal Date",
+    "Account Name",
+    "Debits",
+    "Credits",
+    "Description",
+    "Name",
+]
 RECORD_COLUMNS = [
     "transaction_id",
     "entry_id",
@@ -113,6 +129,9 @@ RECORD_COLUMNS = [
     "currency",
     "confidence",
     "review_status",
+    # Card rows: purchase, refund, payment, fee, interest or cash_advance (added last, so
+    # earlier columns keep their place).
+    "transaction_type",
 ]
 DOCUMENT_TYPES = {
     "bank_statement": "bank_statement",
@@ -171,7 +190,9 @@ def records(document: Document, result: ExtractionResult) -> list[dict[str, Any]
                 default=0.3,
             )
         status = "excluded_by_operator" if excluded else "approved" if approved else "pending"
-        entry_id = uuid.uuid5(_ID_NAMESPACE, f"{document.pk}:{result.version}:{entry.line_no}")
+        entry_id = uuid.uuid5(
+            _ID_NAMESPACE, f"{document.pk}:{result.version}:{entry.line_no}{entry.key}"
+        )
         # A receipt's vendor, or an invoice's vendor or customer; statements do not say.
         counterparty = "" if row is not None else entry.description
         taxes, base = _tax_figures(fields)
@@ -199,9 +220,17 @@ def records(document: Document, result: ExtractionResult) -> list[dict[str, Any]
                     "currency": currency,
                     "confidence": score,
                     "review_status": status,
+                    "transaction_type": _card_kind(doc_type, row),
                 }
             )
     return out
+
+
+def _card_kind(doc_type: str, row: Any) -> str:
+    if doc_type != DocType.CREDIT_CARD_STATEMENT or row is None:
+        return ""
+    side = categories.side_of(row.debit, row.credit)
+    return categories.card_kind(row.description, side) if side else ""
 
 
 _RECEIPT_FIGURES = ("subtotal", "discount", "gst", "hst", "pst", "tip", "shipping", "total")
@@ -278,6 +307,13 @@ def export_csv(document: Document, actor: Any, layout: str = "default") -> tuple
             text = _csv(
                 RECORD_COLUMNS, [[_cell(item[key]) for key in RECORD_COLUMNS] for item in found]
             )
+    elif layout in ("qbo_journal", "iif"):
+        entries = _kept_entries(records(document, result))
+        count = sum(len(postings) for postings in entries.values())
+        if layout == "iif":
+            text, suffix = _iif(document, entries), "iif"
+        else:
+            text = _csv(QBO_JOURNAL_COLUMNS, _qbo_rows(document, entries))
     elif layout in ("bank3", "bank4"):
         rows = _bank_feed(document, result, 3 if layout == "bank3" else 4)
         columns = (
@@ -309,6 +345,80 @@ def export_csv(document: Document, actor: Any, layout: str = "default") -> tuple
     stem = document.original_filename.rsplit(".", 1)[0] or "document"
     name = "" if layout == "default" else f"-{layout.replace('_json', '')}"
     return f"{stem}-v{result.version}{name}.{suffix}", text
+
+
+def _kept_entries(found: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    """The common records grouped by journal entry, without excluded lines."""
+    entries: dict[str, list[dict[str, Any]]] = {}
+    for item in found:
+        if item["review_status"] != "excluded_by_operator":
+            entries.setdefault(item["entry_id"], []).append(item)
+    return entries
+
+
+def _qb_date(iso: str) -> str:
+    """A date the way QuickBooks reads it (QUICKBOOKS_DATE_FORMAT, default MM/DD/YYYY)."""
+    if not iso:
+        return ""
+    return dt.date.fromisoformat(iso).strftime(str(intake_settings.QUICKBOOKS_DATE_FORMAT))
+
+
+def _journal_numbers(document: Document, entries: dict[str, Any]) -> dict[str, str]:
+    """A short, readable Journal No per entry: the file's first letters and a count."""
+    stem = re.sub(r"[^A-Za-z0-9]", "", document.original_filename.rsplit(".", 1)[0])[:8]
+    return {entry_id: f"{stem or 'DOC'}-{n}" for n, entry_id in enumerate(entries, 1)}
+
+
+def _qbo_rows(document: Document, entries: dict[str, list[dict[str, Any]]]) -> list[list[str]]:
+    numbers = _journal_numbers(document, entries)
+    return [
+        [
+            numbers[entry_id],
+            _qb_date(item["date"]),
+            safe_text(item["account"]),
+            item["debit"],
+            item["credit"],
+            safe_text(item["description"]),
+            safe_text(item["counterparty"]),
+        ]
+        for entry_id, postings in entries.items()
+        for item in postings
+    ]
+
+
+def _iif(document: Document, entries: dict[str, list[dict[str, Any]]]) -> str:
+    """QuickBooks Desktop IIF: tab-separated; per entry one TRNS line (the first posting),
+    SPL lines for the others and ENDTRNS. Debits are positive, credits negative, so each
+    entry adds up to zero."""
+    numbers = _journal_numbers(document, entries)
+    columns = ["TRNSTYPE", "DATE", "ACCNT", "NAME", "AMOUNT", "DOCNUM", "MEMO"]
+    lines = [
+        "\t".join(["!TRNS", "TRNSID", *columns]),
+        "\t".join(["!SPL", "SPLID", *columns]),
+        "!ENDTRNS",
+    ]
+    for entry_id, postings in entries.items():
+        for index, item in enumerate(postings):
+            amount = Decimal(item["debit"] or "0") - Decimal(item["credit"] or "0")
+            cells = [
+                "TRNS" if index == 0 else "SPL",
+                "",
+                "GENERAL JOURNAL",
+                _qb_date(item["date"]),
+                _iif_text(item["account"]),
+                _iif_text(item["counterparty"]),
+                f"{amount:.2f}",
+                numbers[entry_id],
+                _iif_text(item["description"]),
+            ]
+            lines.append("\t".join(cells))
+        lines.append("ENDTRNS")
+    return "\r\n".join(lines) + "\r\n"
+
+
+def _iif_text(value: str) -> str:
+    """IIF cells cannot hold tabs, line breaks or double quotes."""
+    return " ".join(str(value).replace('"', "'").split())
 
 
 def _csv(columns: list[str], rows: list[list[str]]) -> str:

@@ -204,14 +204,37 @@ Review page â†’ "Other formats", or API `GET /documents/{id}/export.csv?layout=â
 | `records` / `records_json` | The common record, one per journal line: transaction_id, entry_id, document_type (bank_statement, credit_card, receipt, invoice_bill), document_id, page, line, date, description, debit, credit, account, counterparty, tax_amount, tax_rate, currency, confidence, review_status (approved, excluded_by_operator, pending). |
 | `bank3` | Date, Description, Amount (money out negative). |
 | `bank4` | Date, Description, Debit, Credit. |
+| `qbo_journal` | QuickBooks Online "Import journal entries" CSV: Journal No, Journal Date, Account Name, Debits, Credits, Description, Name. One row per posting; the rows of one entry share a Journal No. |
+| `iif` | QuickBooks Desktop IIF general journal: tab-separated `!TRNS` / `!SPL` / `!ENDTRNS` headers, one TRNS line and its SPL lines per entry, debits positive and credits negative (each entry adds up to zero). |
 
 `confidence` is evidence-based: 1.0 typed or confirmed by a person, 0.95 PDF text and every
 check passed, 0.9 OCR or model and every check passed, 0.6 with a warning, 0.3 with an
 error. Ledger account names are the `LEDGER_ACCOUNTS` setting.
 
-**To confirm:** the exact import format of the target accounting software (QuickBooks
-Online, Desktop or another) must still be checked against its own documentation, as the
-specification says.
+The records also carry `transaction_type` for card rows (purchase, refund, payment, fee,
+interest, cash_advance). QuickBooks dates are `INTAKE_QUICKBOOKS_DATE_FORMAT` (default
+`%m/%d/%Y`). The account names must exist in the QuickBooks chart of accounts (or be
+mapped in its import screen). Before a first import, compare the columns with QuickBooks'
+own "Download an example" file, and import into a test company first. A direct
+QuickBooks API connection is not built: it needs the firm's Intuit developer keys.
+
+An invoice that shows an "Amount paid" also gets a payment entry (supplier bill: Dr
+Accounts Payable / Cr Bank or the card named; sales invoice: Dr Bank / Cr Accounts
+Receivable), dated the invoice date because the payment date is not printed.
+
+## Proposed accounts
+
+Every statement row gets an Account (the other side of the bank or card), shown in the
+review table's Account column with where it came from:
+
+1. the account a reviewer kept for the same merchant (first three words of the
+   description) and side on an approved document of the same client;
+2. a rule from the `ACCOUNT_RULES` setting (`{"match": regex, "account": name, "side":
+   "in" | "out" | ""}`);
+3. the row's kind: interest, fees, card payments and cash advances;
+4. else Uncategorized Expense / Income.
+
+The reviewer can change it; the journal and exports use what is kept.
 
 ## Settings
 
@@ -221,6 +244,7 @@ specification says.
 | `INTAKE_SAME_VALUE_DATE_WINDOW_DAYS` | 7 | cross-document window |
 | `INTAKE_SAME_VALUE_OPPOSITE_SIDES` | false | also flag one out and one in |
 | `INTAKE_SPLIT_MULTI_DOCUMENT_PDFS` | true | one document per invoice in a multi-invoice PDF |
+| `INTAKE_QUICKBOOKS_DATE_FORMAT` | `%m/%d/%Y` | dates in the `qbo_journal` and `iif` exports |
 
 ## Tests
 
